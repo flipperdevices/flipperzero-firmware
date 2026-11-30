@@ -1,4 +1,5 @@
 #include "lfrfid_dict_file.h"
+#include "protocols/protocol_nedap.h"
 #include <storage/storage.h>
 #include <flipper_format/flipper_format.h>
 #include <bit_lib/bit_lib.h>
@@ -17,6 +18,15 @@ bool lfrfid_dict_file_save(ProtocolDict* dict, ProtocolId protocol, const char* 
     bool result = false;
 
     do {
+        protocol_dict_get_data(dict, protocol, data, data_size);
+
+        const uint8_t* file_data = data;
+        if(protocol == LFRFIDProtocolNedap) {
+            data_size = protocol_nedap_get_frame_size(data);
+            if(data_size == 0) break;
+            file_data += NEDAP_DATA_OFFSET;
+        }
+
         if(!flipper_format_file_open_always(file, filename)) break;
         if(!flipper_format_write_header_cstr(file, LFRFID_DICT_FILETYPE, 1)) break;
 
@@ -28,9 +38,7 @@ bool lfrfid_dict_file_save(ProtocolDict* dict, ProtocolId protocol, const char* 
 
         // TODO FL-3517: write comment about protocol sizes into file
 
-        protocol_dict_get_data(dict, protocol, data, data_size);
-
-        if(!flipper_format_write_hex(file, "Data", data, data_size)) break;
+        if(!flipper_format_write_hex(file, "Data", file_data, data_size)) break;
         result = true;
     } while(false);
 
@@ -172,7 +180,20 @@ ProtocolId lfrfid_dict_file_load(ProtocolDict* dict, const char* filename) {
         } else {
             // data
             size_t data_size = protocol_dict_get_data_size(dict, protocol);
-            if(!flipper_format_read_hex(file, "Data", data, data_size)) break;
+            size_t file_data_size = data_size;
+            uint8_t* file_data = data;
+            if(protocol == LFRFIDProtocolNedap) {
+                uint32_t frame_size;
+                if(!flipper_format_get_value_count(file, "Data", &frame_size)) break;
+                if(frame_size != NEDAP_BLOCK_BYTE_SIZE && frame_size != NEDAP_FRAME_BYTE_SIZE) {
+                    break;
+                }
+                memset(data, 0, data_size);
+                data[0] = (uint8_t)frame_size;
+                file_data += NEDAP_DATA_OFFSET;
+                file_data_size = frame_size;
+            }
+            if(!flipper_format_read_hex(file, "Data", file_data, file_data_size)) break;
             protocol_dict_set_data(dict, protocol, data, data_size);
         }
 
