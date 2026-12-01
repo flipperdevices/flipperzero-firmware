@@ -15,7 +15,8 @@ typedef struct {
 
 static_assert(sizeof(BootKeyboardReport) == 8, "Invalid boot keyboard report size");
 
-// USB HID 1.11, Appendix B.1 (Boot Keyboard).
+// Use the eight-byte layout from USB HID 1.11, Appendix B.1, in both protocols.
+// The host can read the same layout whether it selects Boot or stays in Report mode.
 static const uint8_t keyboard_report_descriptor[] = {
     // clang-format off
     0x05, 0x01,       // Generic Desktop
@@ -50,6 +51,8 @@ typedef struct {
     struct usb_endpoint_descriptor endpoint;
 } FURI_PACKED BootKeyboardConfig;
 
+// Expose one keyboard interface with one IN endpoint for firmware that needs
+// a plain USB keyboard before the operating system starts.
 static const BootKeyboardConfig keyboard_config = {
     .config =
         {
@@ -108,7 +111,8 @@ static bool boot_keyboard_is_ready(void) {
 static void boot_keyboard_send(void) {
     if(!keyboard.tx_pending || !boot_keyboard_is_ready()) return;
 
-    // A busy endpoint keeps the latest state pending until Interrupt IN completes.
+    // If a key changes while a report is in flight, retry the latest state when
+    // the transfer completes. This also lets a fast key release reach the host.
     keyboard.tx_pending =
         usbd_ep_write(
             keyboard.device, BOOT_KEYBOARD_EP, &keyboard.report, sizeof(keyboard.report)) !=
@@ -128,6 +132,7 @@ static usbd_respond boot_keyboard_configure(usbd_device* dev, uint8_t config) {
                dev, BOOT_KEYBOARD_EP, USB_EPTYPE_INTERRUPT, sizeof(BootKeyboardReport))) {
             return usbd_fail;
         }
+        // Leave the endpoint idle at startup until there is a key report to send.
         usbd_reg_endpoint(dev, BOOT_KEYBOARD_EP, boot_keyboard_transfer_complete);
     } else if(config == 0) {
         usbd_reg_endpoint(dev, BOOT_KEYBOARD_EP, NULL);
@@ -136,6 +141,8 @@ static usbd_respond boot_keyboard_configure(usbd_device* dev, uint8_t config) {
         return usbd_fail;
     }
 
+    // A new configuration starts with no keys held and uses Report protocol.
+    // The host can then select Boot with SET_PROTOCOL.
     keyboard.report = (BootKeyboardReport){0};
     keyboard.protocol = 1;
     keyboard.leds = 0;
@@ -183,6 +190,7 @@ static usbd_respond
         if(!device_to_host || value != 0 || length != 1) return usbd_fail;
         return boot_keyboard_reply(dev, &keyboard.protocol, sizeof(keyboard.protocol));
     case USB_HID_SETIDLE:
+        // A zero idle rate uses on-change reporting. Periodic repeats are unsupported.
         return !device_to_host && value == 0 && length == 0 ? usbd_ack : usbd_fail;
     case USB_HID_GETIDLE: {
         static const uint8_t idle_rate = 0;
@@ -190,12 +198,14 @@ static usbd_respond
         return boot_keyboard_reply(dev, &idle_rate, sizeof(idle_rate));
     }
     case USB_HID_SETREPORT:
+        // The host sends keyboard LED state over the control endpoint.
         if(device_to_host || value != (USB_HID_REPORT_OUT << 8) || length != 1) return usbd_fail;
         keyboard.leds = request->data[0];
         return usbd_ack;
     case USB_HID_GETREPORT:
         if(!device_to_host) return usbd_fail;
         if(value == (USB_HID_REPORT_IN << 8)) {
+            // Keep the control reply stable while key events update the live report.
             keyboard.control_report = keyboard.report;
             return boot_keyboard_reply(
                 dev, &keyboard.control_report, sizeof(keyboard.control_report));
@@ -221,6 +231,7 @@ static void boot_keyboard_init(usbd_device* dev, FuriHalUsbInterface* interface,
 }
 
 static void boot_keyboard_deinit(usbd_device* dev) {
+    // Remove this app's callbacks before handing the USB device back.
     usbd_reg_config(dev, NULL);
     usbd_reg_control(dev, NULL);
     boot_keyboard_configure(dev, 0);
@@ -239,6 +250,7 @@ static void boot_keyboard_suspend(usbd_device* dev) {
 }
 
 FuriHalUsbInterface* boot_keyboard_get_interface(void) {
+    // Use the same USB device identity as Remote's standard HID mode.
     static struct usb_device_descriptor device_descriptor = {
         .bLength = sizeof(struct usb_device_descriptor),
         .bDescriptorType = USB_DTYPE_DEVICE,
@@ -266,6 +278,7 @@ void boot_keyboard_set_key(uint16_t event, bool pressed) {
     const uint8_t key = event;
     const uint8_t modifiers = event >> 8;
 
+    // Prevent USB interrupts from reading a partially updated report.
     FURI_CRITICAL_ENTER();
     if(pressed) {
         keyboard.report.modifiers |= modifiers;

@@ -12,6 +12,7 @@
 HidUsbProfile hid_usb_load_keyboard_profile(void) {
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
+    // Default to the standard profile when there is no saved choice.
     char value = '0';
 
     if(storage_file_open(file, USB_KEYBOARD_PROFILE_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
@@ -71,6 +72,7 @@ void hid_usb_apply_profile(Hid* instance, HidUsbProfile profile) {
     FuriHalUsbInterface* interface;
     switch(profile) {
     case HidUsbProfileInactive:
+        // The menu and settings do not need to take over the USB connection.
         interface = instance->usb_previous_interface;
         break;
     case HidUsbProfileStandard:

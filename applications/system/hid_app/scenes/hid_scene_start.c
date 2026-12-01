@@ -129,6 +129,8 @@ bool hid_scene_start_on_event(void* context, SceneManagerEvent event) {
             }
 
 #ifdef HID_TRANSPORT_USB
+            // The other Remote views can send mouse or media reports. Apply the saved
+            // keyboard profile only when the user opens the Keyboard view.
             hid_usb_apply_profile(
                 app,
                 view_id == HidViewKeyboard ? app->usb_keyboard_profile : HidUsbProfileStandard);
