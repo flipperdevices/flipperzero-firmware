@@ -16,6 +16,12 @@ extern "C" {
 // response begins). Bump to ~2.5 ms so the entire 6-bit tag response (≈600µs
 // at TAG_BIT_PERIOD=100µs) lands inside the window.
 #define LEGIC_PRIME_FWT_FC       (33900U) // ≈ 2500 µs
+// Claimed 12-bit READ replies end at ~1520 µs (330 + 12 * 99.1 µs).  With the
+// -1300 fc HAL compensation and ~50 µs TxEnd delay, 19500 fc expires at
+// ~1584 µs (~64 µs after reply end), late enough for a lone bit-11 '1' and
+// early enough to pipeline the next frame at reply_end + 260 µs if the reply
+// was all zeros on air.
+#define LEGIC_PRIME_READ_FWT_FC  (19500U)
 #define LEGIC_PRIME_GUARD_US     (5000U)
 // The HAL times LEGIC frames itself (nfc_legic_poller_set_next), so
 // the generic inter-frame blocking timers are kept short.

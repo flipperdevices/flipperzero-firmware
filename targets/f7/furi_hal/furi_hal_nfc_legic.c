@@ -123,6 +123,9 @@
 // frame and starts a new session.  At 90 µs the receiver's own end of
 // reception pushed every queued frame past its slot.
 #define LEGIC_RX_FORCE_END_US         (45U)
+// Consecutive all-zero on-air READ replies (no RxStart) accepted before letting
+// FWT report a timeout: handles plaintext == keystream without masking a pulled card.
+#define LEGIC_RX_MAX_SILENT_REPLIES   (2U)
 // Longest wait for TxEnd before giving up on it (longest frame ~1.5 ms).
 #define LEGIC_TXE_MAX_WAIT_MS         (10U)
 // The ACK's measured end, and so the launch time of a frame queued behind
@@ -223,6 +226,10 @@ typedef struct {
     uint32_t t_rx_window_end;
     int16_t reply_ack_window; // -1: data reply
     LegicTxeState txe;
+    // Allow an all-zero on-air READ reply (no 212 kHz subcarrier, so RxStart
+    // never fires) to complete as 0x000 and pipeline the queued next frame.
+    bool allow_silent_reply;
+    uint8_t silent_replies;
     // RX segments of the current exchange: one per reception.
     bool rx_started;
     bool seg_open;
@@ -454,6 +461,8 @@ void furi_hal_nfc_legic_poller_cancel_next(void) {
     instance->next_sent = false;
     instance->next_txe_seen = false;
     instance->claim_requested = false;
+    instance->allow_silent_reply = false;
+    instance->silent_replies = 0;
 }
 
 bool furi_hal_nfc_legic_poller_next_sent(void) {
@@ -506,8 +515,12 @@ static FuriHalNfcError furi_hal_nfc_legic_poller_tx(
         instance->txe = instance->next_txe_seen ? LegicTxeSynth : LegicTxeOwed;
         instance->next_txe_seen = false;
         instance->t_rx_window_end = instance->t_frame_end + legic_chips_to_cycles(rx_window_chips);
+        instance->allow_silent_reply = (instance->reply_ack_window < 0) &&
+                                       (instance->silent_replies < LEGIC_RX_MAX_SILENT_REPLIES);
         return FuriHalNfcErrorNone;
     }
+    instance->silent_replies = 0;
+    instance->allow_silent_reply = false;
     // A frame queued with set_next() before this tx() stays queued: it goes
     // out after this frame's reply.
 
@@ -770,6 +783,8 @@ static FuriHalNfcEvent furi_hal_nfc_legic_poller_wait_event(uint32_t timeout_ms)
         if(event & FuriHalNfcEventRxStart) {
             instance->rx_started = true;
             instance->seg_open = true;
+            instance->silent_replies = 0;
+            instance->allow_silent_reply = false;
             // The thread-side timestamp: the RX lag offsets
             // (LEGIC_RX_LAG_CHIPS, LEGIC_RX_REARM_LAG_CHIPS) were tuned on it.
             instance->seg[0].t_rxs = now;
@@ -779,6 +794,24 @@ static FuriHalNfcEvent furi_hal_nfc_legic_poller_wait_event(uint32_t timeout_ms)
                 furi_hal_nfc_legic_collect_segment(instance, now, true);
             // Report only RxStart now; RxEnd is reported once collection ends.
             event &= ~FuriHalNfcEventRxEnd;
+        } else if(
+            (event & FuriHalNfcEventTimerFwtExpired) && !owed && instance->allow_silent_reply &&
+            !(event & FuriHalNfcEventAbortRequest)) {
+            // An all-zero on-air data reply (plaintext == keystream) produces no
+            // subcarrier modulation, so RxStart never fires.  Treat the silent
+            // window as 0x000 and pipeline the queued next frame on time.
+            instance->allow_silent_reply = false;
+            instance->silent_replies++;
+            if(instance->next_pending) {
+                const uint32_t reply_end =
+                    instance->t_frame_end + legic_chips_to_cycles(
+                                                LEGIC_TAG_FRAME_WAIT_CHIPS +
+                                                instance->rx_bits_expected * LEGIC_TAG_BIT_CHIPS);
+                furi_hal_nfc_legic_send_next(instance, reply_end);
+            } else {
+                st25r3916_direct_cmd(&furi_hal_spi_bus_handle_nfc, ST25R3916_CMD_STOP);
+            }
+            return FuriHalNfcEventRxStart | FuriHalNfcEventRxEnd;
         }
         return event;
     }

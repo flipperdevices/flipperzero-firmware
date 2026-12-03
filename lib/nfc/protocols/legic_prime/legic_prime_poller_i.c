@@ -124,7 +124,10 @@ static LegicPrimeError legic_prime_poller_exchange(
     if(claim) nfc_legic_poller_claim_next(instance->nfc);
 
     NfcError nerr = nfc_poller_trx(
-        instance->nfc, instance->tx_buffer, instance->rx_buffer, LEGIC_PRIME_FWT_FC);
+        instance->nfc,
+        instance->tx_buffer,
+        instance->rx_buffer,
+        claim ? LEGIC_PRIME_READ_FWT_FC : LEGIC_PRIME_FWT_FC);
     if(nerr != NfcErrorNone) return legic_prime_poller_map_nfc_error(nerr);
 
     // Bits the tag didn't send read as 0.
