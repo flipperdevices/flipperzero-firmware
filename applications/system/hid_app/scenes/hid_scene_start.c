@@ -11,6 +11,7 @@ enum HidSubmenuIndex {
     HidSubmenuIndexMouseClicker,
     HidSubmenuIndexMouseJiggler,
     HidSubmenuIndexRemovePairing,
+    HidSubmenuIndexUsbSettings,
 };
 
 static void hid_scene_start_submenu_callback(void* context, uint32_t index) {
@@ -21,6 +22,9 @@ static void hid_scene_start_submenu_callback(void* context, uint32_t index) {
 
 void hid_scene_start_on_enter(void* context) {
     Hid* app = context;
+#ifdef HID_TRANSPORT_USB
+    hid_usb_apply_profile(app, HidUsbProfileInactive);
+#endif
     submenu_add_item(
         app->submenu, "Keynote", HidSubmenuIndexKeynote, hid_scene_start_submenu_callback, app);
     submenu_add_item(
@@ -55,6 +59,14 @@ void hid_scene_start_on_enter(void* context) {
         HidSubmenuIndexMouseJiggler,
         hid_scene_start_submenu_callback,
         app);
+#ifdef HID_TRANSPORT_USB
+    submenu_add_item(
+        app->submenu,
+        "USB Settings",
+        HidSubmenuIndexUsbSettings,
+        hid_scene_start_submenu_callback,
+        app);
+#endif
 #ifdef HID_TRANSPORT_BLE
     submenu_add_item(
         app->submenu,
@@ -74,6 +86,12 @@ bool hid_scene_start_on_event(void* context, SceneManagerEvent event) {
     bool consumed = false;
 
     if(event.type == SceneManagerEventTypeCustom) {
+#ifdef HID_TRANSPORT_USB
+        if(event.event == HidSubmenuIndexUsbSettings) {
+            hid_usb_show_settings(app);
+            return true;
+        }
+#endif
         if(event.event == HidSubmenuIndexRemovePairing) {
             scene_manager_next_scene(app->scene_manager, HidSceneUnpair);
         } else {
@@ -110,6 +128,13 @@ bool hid_scene_start_on_event(void* context, SceneManagerEvent event) {
                 furi_crash();
             }
 
+#ifdef HID_TRANSPORT_USB
+            // The other Remote views can send mouse or media reports. Apply the saved
+            // keyboard profile only when the user opens the Keyboard view.
+            hid_usb_apply_profile(
+                app,
+                view_id == HidViewKeyboard ? app->usb_keyboard_profile : HidUsbProfileStandard);
+#endif
             scene_manager_set_scene_state(app->scene_manager, HidSceneMain, view_id);
             scene_manager_next_scene(app->scene_manager, HidSceneMain);
         }

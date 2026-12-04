@@ -168,15 +168,17 @@ void hid_free(Hid* app) {
     free(app);
 }
 
+#ifdef HID_TRANSPORT_USB
 int32_t hid_usb_app(void* p) {
     UNUSED(p);
     Hid* app = hid_alloc();
 
     FURI_LOG_D("HID", "Starting as USB app");
 
-    FuriHalUsbInterface* usb_mode_prev = furi_hal_usb_get_config();
+    app->usb_keyboard_profile = hid_usb_load_keyboard_profile();
+    app->usb_active_profile = HidUsbProfileInactive;
+    app->usb_previous_interface = furi_hal_usb_get_config();
     furi_hal_usb_unlock();
-    furi_check(furi_hal_usb_set_config(&usb_hid, NULL) == true);
 
     dolphin_deed(DolphinDeedPluginStart);
 
@@ -184,12 +186,14 @@ int32_t hid_usb_app(void* p) {
 
     view_dispatcher_run(app->view_dispatcher);
 
-    furi_hal_usb_set_config(usb_mode_prev, NULL);
+    hid_usb_apply_profile(app, HidUsbProfileInactive);
 
     hid_free(app);
 
     return 0;
 }
+
+#endif
 
 int32_t hid_ble_app(void* p) {
     UNUSED(p);
