@@ -36,6 +36,33 @@ const char* nfc_cli_mf_ultralight_get_error(MfUltralightError error) {
     return mf_ultralight_error_names[error];
 }
 
+const char* nfc_cli_legic_prime_get_error(LegicPrimeError error) {
+    switch(error) {
+    case LegicPrimeErrorNone:
+        return "none";
+    case LegicPrimeErrorNotPresent:
+        return "card not present";
+    case LegicPrimeErrorWrongCrc:
+        return "replies kept failing their CRC check";
+    case LegicPrimeErrorTimeout:
+        return "timeout";
+    case LegicPrimeErrorCommunication:
+        return "communication error";
+    case LegicPrimeErrorUnknownType:
+        return "unknown card type";
+    case LegicPrimeErrorNoAck:
+        return "write not acknowledged";
+    case LegicPrimeErrorReadOnly:
+        return "address out of range (bytes 0-4 are read-only, or past the end of the card)";
+    case LegicPrimeErrorWrongCard:
+        return "a card with another UID answered";
+    case LegicPrimeErrorUidUnconfirmed:
+        return "could not read the card UID reliably";
+    default:
+        return "unknown error";
+    }
+}
+
 void nfc_cli_format_array(
     const uint8_t* data,
     const size_t data_size,

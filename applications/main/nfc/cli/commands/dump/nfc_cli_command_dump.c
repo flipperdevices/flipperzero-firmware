@@ -58,6 +58,7 @@ static NfcCliActionContext* nfc_cli_dump_alloc_ctx(Nfc* nfc) {
     instance->auth_ctx.skip_auth = true;
     instance->auth_ctx.key_size = 0;
     instance->timeout = NFC_CLI_DUMP_DEFAULT_TIMEOUT;
+    instance->result_detail = NULL;
 
     instance->mfc_key_cache = mf_classic_key_cache_alloc();
     instance->scanner = nfc_cli_scanner_alloc(nfc);
@@ -259,6 +260,11 @@ static void nfc_cli_dump_execute(PipeSide* pipe, NfcCliActionContext* context) {
                 printf(
                     ANSI_FG_RED "Error: failed to save the dump to \'%s\'\r\n" ANSI_RESET, path);
             }
+        } else if(instance->result == NfcCliDumpErrorFailedToRead && instance->result_detail) {
+            printf(
+                ANSI_FG_RED "Error: %s: %s\r\n" ANSI_RESET,
+                nfc_cli_dump_error_names[instance->result],
+                instance->result_detail);
         } else {
             printf(
                 ANSI_FG_RED "Error: %s\r\n" ANSI_RESET,

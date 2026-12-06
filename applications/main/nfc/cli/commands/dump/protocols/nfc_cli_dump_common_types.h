@@ -52,6 +52,8 @@ typedef struct {
     FuriSemaphore* sem_done;
 
     NfcCliDumpError result;
+    // The protocol's own reason for NfcCliDumpErrorFailedToRead, or NULL.
+    const char* result_detail;
 
     NfcCliDumpAuthContext auth_ctx;
     MfClassicKeyCache* mfc_key_cache;

@@ -1,4 +1,5 @@
 #include "nfc_cli_dump_legic_prime.h"
+#include "../../../helpers/nfc_cli_format.h"
 #include <nfc/protocols/legic_prime/legic_prime_poller.h>
 
 NfcCommand nfc_cli_dump_poller_callback_legic_prime(NfcGenericEvent event, void* context) {
@@ -17,9 +18,13 @@ NfcCommand nfc_cli_dump_poller_callback_legic_prime(NfcGenericEvent event, void*
         instance->result = NfcCliDumpErrorNone;
         command = NfcCommandStop;
     } else if(legic_event->type == LegicPrimePollerEventTypeFailure) {
-        instance->result = legic_event->data->result.error == LegicPrimeErrorNotPresent ?
-                               NfcCliDumpErrorNotPresent :
-                               NfcCliDumpErrorFailedToRead;
+        const LegicPrimeError error = legic_event->data->result.error;
+        if(error == LegicPrimeErrorNotPresent) {
+            instance->result = NfcCliDumpErrorNotPresent;
+        } else {
+            instance->result = NfcCliDumpErrorFailedToRead;
+            instance->result_detail = nfc_cli_legic_prime_get_error(error);
+        }
         command = NfcCommandStop;
     }
 

@@ -37,33 +37,6 @@ typedef struct {
     LegicPrimePollerEventDataResult result;
 } NfcCliLegicRead;
 
-static const char* nfc_cli_legic_get_error(LegicPrimeError error) {
-    switch(error) {
-    case LegicPrimeErrorNone:
-        return "none";
-    case LegicPrimeErrorNotPresent:
-        return "card not present";
-    case LegicPrimeErrorWrongCrc:
-        return "replies kept failing their CRC check";
-    case LegicPrimeErrorTimeout:
-        return "timeout";
-    case LegicPrimeErrorCommunication:
-        return "communication error";
-    case LegicPrimeErrorUnknownType:
-        return "unknown card type";
-    case LegicPrimeErrorNoAck:
-        return "write not acknowledged";
-    case LegicPrimeErrorReadOnly:
-        return "address out of range (bytes 0-4 are read-only, or past the end of the card)";
-    case LegicPrimeErrorWrongCard:
-        return "a card with another UID answered";
-    case LegicPrimeErrorUidUnconfirmed:
-        return "could not read the card UID reliably";
-    default:
-        return "unknown error";
-    }
-}
-
 static NfcCliActionContext* nfc_cli_legic_rdbl_alloc_ctx(Nfc* nfc) {
     furi_assert(nfc);
     NfcCliLegicRdblContext* instance = malloc(sizeof(NfcCliLegicRdblContext));
@@ -157,7 +130,7 @@ static void nfc_cli_legic_rdbl_execute(PipeSide* pipe, NfcCliActionContext* ctx)
         printf(
             ANSI_FG_RED "Error: %s" ANSI_RESET,
             error == LegicPrimeErrorReadOnly ? "offset past the end of the card" :
-                                               nfc_cli_legic_get_error(error));
+                                               nfc_cli_legic_prime_get_error(error));
         if(total) printf("\r\nConfirmed %u of %u bytes", (unsigned)confirmed, (unsigned)total);
         return;
     }
@@ -224,7 +197,7 @@ static void nfc_cli_legic_wrbl_verify(
     } else if(result.error != LegicPrimeErrorNone) {
         printf(
             ANSI_FG_RED "Written (acknowledged), but the verify read failed: %s\r\n" ANSI_RESET,
-            nfc_cli_legic_get_error(result.error));
+            nfc_cli_legic_prime_get_error(result.error));
     } else if(result.bytes_total < size) {
         printf(
             ANSI_FG_RED
@@ -261,7 +234,7 @@ static void nfc_cli_legic_wrbl_execute(PipeSide* pipe, NfcCliActionContext* ctx)
     if(!legic_prime_is_writable(LEGIC_PRIME_MEM_MAX, instance->offset, instance->size)) {
         printf(
             ANSI_FG_RED "Error: %s\r\n" ANSI_RESET,
-            nfc_cli_legic_get_error(LegicPrimeErrorReadOnly));
+            nfc_cli_legic_prime_get_error(LegicPrimeErrorReadOnly));
         return;
     }
 
@@ -286,7 +259,7 @@ static void nfc_cli_legic_wrbl_execute(PipeSide* pipe, NfcCliActionContext* ctx)
     if(error == LegicPrimeErrorNone) {
         printf(ANSI_FG_BR_GREEN "Success\r\n" ANSI_RESET);
     } else {
-        printf(ANSI_FG_RED "Error: %s\r\n" ANSI_RESET, nfc_cli_legic_get_error(error));
+        printf(ANSI_FG_RED "Error: %s\r\n" ANSI_RESET, nfc_cli_legic_prime_get_error(error));
     }
     // Bytes go last to first: the ones written are the end of the range.
     const size_t end = instance->offset + instance->size;
