@@ -170,17 +170,27 @@ static void nfc_cli_legic_rdbl_execute(PipeSide* pipe, NfcCliActionContext* ctx)
     printf("\r\n");
 }
 
+// Offsets and lengths are plain decimal numbers.  strint_to_uint16() with
+// base 10 skips a "0x" prefix and stops at the first non-digit, so on its
+// own it would take "-o 0x20" as offset 20 and "-o 0x1d" as offset 1.
+static bool nfc_cli_legic_parse_decimal(FuriString* value, uint16_t* out) {
+    const char* str = furi_string_get_cstr(value);
+    if(*str == '\0') return false;
+    for(const char* c = str; *c; c++) {
+        if(*c < '0' || *c > '9') return false;
+    }
+    return strint_to_uint16(str, NULL, out, 10) == StrintParseNoError;
+}
+
 static bool nfc_cli_legic_rdbl_parse_offset(FuriString* value, NfcCliActionContext* output) {
     NfcCliLegicRdblContext* ctx = output;
-    return strint_to_uint16(furi_string_get_cstr(value), NULL, &ctx->offset, 10) ==
-           StrintParseNoError;
+    return nfc_cli_legic_parse_decimal(value, &ctx->offset);
 }
 
 static bool nfc_cli_legic_rdbl_parse_length(FuriString* value, NfcCliActionContext* output) {
     NfcCliLegicRdblContext* ctx = output;
-    return strint_to_uint16(furi_string_get_cstr(value), NULL, &ctx->length, 10) ==
-               StrintParseNoError &&
-           ctx->length > 0 && ctx->length <= LEGIC_PRIME_MEM_MAX;
+    return nfc_cli_legic_parse_decimal(value, &ctx->length) && ctx->length > 0 &&
+           ctx->length <= LEGIC_PRIME_MEM_MAX;
 }
 
 static NfcCliActionContext* nfc_cli_legic_wrbl_alloc_ctx(Nfc* nfc) {
@@ -307,8 +317,7 @@ static void nfc_cli_legic_wrbl_execute(PipeSide* pipe, NfcCliActionContext* ctx)
 
 static bool nfc_cli_legic_wrbl_parse_offset(FuriString* value, NfcCliActionContext* output) {
     NfcCliLegicWrblContext* ctx = output;
-    StrintParseError err = strint_to_uint16(furi_string_get_cstr(value), NULL, &ctx->offset, 10);
-    return err == StrintParseNoError;
+    return nfc_cli_legic_parse_decimal(value, &ctx->offset);
 }
 
 static bool nfc_cli_legic_wrbl_parse_data(FuriString* value, void* output) {
@@ -326,14 +335,14 @@ static const NfcCliKeyDescriptor rdbl_action_keys[] = {
         .short_name = "o",
         .long_name = "offset",
         .features = {.required = true, .parameter = true},
-        .description = "first byte to read",
+        .description = "first byte to read, decimal",
         .parse = nfc_cli_legic_rdbl_parse_offset,
     },
     {
         .short_name = "l",
         .long_name = "length",
         .features = {.required = false, .parameter = true},
-        .description = "number of bytes (default 16, at most 1024)",
+        .description = "number of bytes, decimal (default 16, at most 1024)",
         .parse = nfc_cli_legic_rdbl_parse_length,
     },
 };
@@ -361,7 +370,7 @@ static const NfcCliKeyDescriptor wrbl_action_keys[] = {
         .short_name = "o",
         .long_name = "offset",
         .features = {.required = true, .parameter = true},
-        .description = "first byte to write (5 to 1023)",
+        .description = "first byte to write, decimal (5 to 1023)",
         .parse = nfc_cli_legic_wrbl_parse_offset,
     },
     {
