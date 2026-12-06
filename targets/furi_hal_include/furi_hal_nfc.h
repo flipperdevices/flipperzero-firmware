@@ -550,6 +550,13 @@ bool furi_hal_nfc_legic_poller_next_sent(void);
  * reception of its reply instead of transmitting the frame again.  Without
  * the claim, or if the queued frame was not sent, tx() transmits as usual.
  * Applies to the next tx() only.
+ *
+ * A tag sends no subcarrier for a data reply that is 0x000 on air, so the
+ * receiver never starts.  For a claimed exchange that expects a data reply
+ * (not a write ACK), the frame-wait timer's expiry then completes the
+ * reception as all-zero bits and the queued frame still goes out in its
+ * slot; after two such replies in a row the exchange times out, as with no
+ * tag.  A reply that never came reads the same way.
  */
 void furi_hal_nfc_legic_poller_claim_next(void);
 

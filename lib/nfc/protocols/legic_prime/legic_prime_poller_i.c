@@ -202,14 +202,28 @@ typedef enum {
     LegicPrimePollerReadFirst, // the byte's first read: kept
     LegicPrimePollerReadAgreed, // agrees with the kept read: the byte is confirmed
     LegicPrimePollerReadDisagreed, // differs from the kept read and replaces it
+    LegicPrimePollerReadSilent, // a silent reply that confirms nothing: not kept
 } LegicPrimePollerRead;
+
+// A reply received without a single '1' bit: the tag sent no subcarrier.
+// That is a reply that is 0x000 on air (plaintext == keystream), which the
+// HAL completes as zero bits, but just as well a reply that never came (a
+// card at the edge of the field), and both decode to the keystream.
+static bool legic_prime_poller_reply_silent(const LegicPrimeExchange* ex, uint32_t reply) {
+    return reply == ex->ks;
+}
 
 // A 4-bit CRC passes 1 in 16 misdecoded replies, so a byte is only accepted
 // once two CRC-valid reads agree.  Records one such read of a byte that is
-// not confirmed yet, in its progress flags and its kept value.
+// not confirmed yet, in its progress flags and its kept value.  A silent
+// read may confirm a byte that a received reply read before, but is never
+// kept itself: a session reads a short range at the same keystream positions
+// every time, so two lost replies to the same byte would decode to the same
+// keystream and confirm a value the tag never sent.
 static LegicPrimePollerRead
-    legic_prime_poller_record_read(uint8_t* progress, uint8_t* kept, uint8_t value) {
+    legic_prime_poller_record_read(uint8_t* progress, uint8_t* kept, uint8_t value, bool silent) {
     if(!(*progress & LEGIC_PRIME_POLLER_SEEN)) {
+        if(silent) return LegicPrimePollerReadSilent;
         *progress |= LEGIC_PRIME_POLLER_SEEN;
         *kept = value;
         return LegicPrimePollerReadFirst;
@@ -218,6 +232,7 @@ static LegicPrimePollerRead
         *progress |= LEGIC_PRIME_POLLER_DONE;
         return LegicPrimePollerReadAgreed;
     }
+    if(silent) return LegicPrimePollerReadSilent;
     *kept = value;
     return LegicPrimePollerReadDisagreed;
 }
@@ -266,7 +281,11 @@ static LegicPrimeError
         const LegicPrimeError ret = legic_prime_poller_exchange(instance, cur, true, &reply);
         if(ret != LegicPrimeErrorNone) return ret;
         if(legic_prime_poller_read_crc_ok(instance, cur, reply)) {
-            legic_prime_poller_record_read(&progress[cur->addr], &uid[cur->addr], reply & 0xFF);
+            legic_prime_poller_record_read(
+                &progress[cur->addr],
+                &uid[cur->addr],
+                reply & 0xFF,
+                legic_prime_poller_reply_silent(cur, reply));
         }
         *cur = next;
     }
@@ -448,8 +467,9 @@ LegicPrimeError legic_prime_poller_write_session(LegicPrimePoller* instance) {
     uint32_t reply = 0;
     ret = legic_prime_poller_exchange(instance, &cur, true, &reply);
     if(ret != LegicPrimeErrorNone) {
-        // A queued frame only leaves after the reply's RxStart, so a Timeout
-        // leaves it unsent; the HAL knows either way.
+        // A queued frame only leaves behind a reply (or the silent window of
+        // one that is 0x000 on air), so a Timeout leaves it unsent; the HAL
+        // knows either way.
         if(nfc_legic_poller_next_sent(instance->nfc)) instance->write_unacked = true;
         return ret;
     }
@@ -618,15 +638,20 @@ LegicPrimeError legic_prime_poller_read(LegicPrimePoller* instance) {
                 // No logging here: the next frame is already on air.
                 *byte_progress += LEGIC_PRIME_POLLER_ATTEMPT;
             } else {
-                const LegicPrimePollerRead read =
-                    legic_prime_poller_record_read(byte_progress, &data[cur.addr], reply & 0xFF);
+                const LegicPrimePollerRead read = legic_prime_poller_record_read(
+                    byte_progress,
+                    &data[cur.addr],
+                    reply & 0xFF,
+                    legic_prime_poller_reply_silent(&cur, reply));
                 // A byte read earlier came up again with a valid CRC.
-                confirmable |= read != LegicPrimePollerReadFirst;
+                confirmable |= read == LegicPrimePollerReadAgreed ||
+                               read == LegicPrimePollerReadDisagreed;
                 if(read == LegicPrimePollerReadFirst) {
                     fresh = true;
                 } else if(read == LegicPrimePollerReadAgreed) {
                     instance->done_count++;
                 } else {
+                    // Disagreed, or a silent read that confirmed nothing.
                     *byte_progress += LEGIC_PRIME_POLLER_ATTEMPT;
                 }
             }
