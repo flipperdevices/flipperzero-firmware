@@ -717,6 +717,11 @@ void nfc_legic_poller_set_rx_reduced_gain(Nfc* instance, bool reduced) {
     UNUSED(reduced);
 }
 
+void nfc_legic_poller_reset_field(Nfc* instance) {
+    furi_check(instance);
+    furi_check(instance->mode == NfcModePoller);
+}
+
 void nfc_legic_poller_set_next(
     Nfc* instance,
     const uint8_t* first,

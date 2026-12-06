@@ -18,6 +18,15 @@
 // failed handshake.
 static bool legic_prime_poller_detect_reduced_gain = true;
 
+// Handshakes one detection makes at most.  Once another protocol answered (a
+// multi-standard tag), the scanner tries LEGIC only once more, so a
+// detection that heard a reply it couldn't decode tries the other gain
+// itself, from a fresh field.  A LEGIC advant chip in Prime mode decoded its
+// type reply 1 time in 129 at the reduced gain and 128 in 129 at full gain.
+// No answer at all costs no second handshake: that is every scanner pass
+// over a card of another protocol, or no card.
+#define LEGIC_PRIME_DETECT_ATTEMPTS (2U)
+
 typedef NfcCommand (*LegicPrimePollerStateHandler)(LegicPrimePoller* instance);
 
 const LegicPrimeData* legic_prime_poller_get_data(LegicPrimePoller* instance) {
@@ -323,12 +332,16 @@ static bool legic_prime_poller_detect(NfcGenericEvent event, void* context) {
 
     bool detected = false;
     if(nfc_event->type == NfcEventTypePollerReady) {
-        instance->rx_reduced_gain = legic_prime_poller_detect_reduced_gain;
-        legic_prime_poller_apply_gain(instance);
-        LegicPrimeError err = legic_prime_poller_setup(instance, LEGIC_PRIME_POLLER_IV);
-        detected = (err == LegicPrimeErrorNone);
-        if(!detected) {
+        for(size_t attempt = 1;; attempt++) {
+            instance->rx_reduced_gain = legic_prime_poller_detect_reduced_gain;
+            legic_prime_poller_apply_gain(instance);
+            const LegicPrimeError err = legic_prime_poller_setup(instance, LEGIC_PRIME_POLLER_IV);
+            detected = (err == LegicPrimeErrorNone);
+            if(detected) break;
             legic_prime_poller_detect_reduced_gain = !legic_prime_poller_detect_reduced_gain;
+            if(err == LegicPrimeErrorNotPresent || attempt == LEGIC_PRIME_DETECT_ATTEMPTS) break;
+            // The tag is waiting for an ACK; start over from a fresh field.
+            nfc_legic_poller_reset_field(instance->nfc);
         }
     }
     return detected;

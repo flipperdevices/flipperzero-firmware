@@ -710,6 +710,16 @@ void nfc_legic_poller_set_rx_reduced_gain(Nfc* instance, bool reduced) {
     furi_hal_nfc_legic_poller_set_rx_reduced_gain(reduced);
 }
 
+void nfc_legic_poller_reset_field(Nfc* instance) {
+    furi_check(instance);
+    furi_check(instance->mode == NfcModePoller);
+    furi_check(instance->state == NfcStateRunning);
+
+    // The steps NfcCommandReset takes, in the worker thread the callback runs in.
+    nfc_worker_poller_reset_handler(instance);
+    nfc_worker_poller_start_handler(instance);
+}
+
 void nfc_legic_poller_set_next(
     Nfc* instance,
     const uint8_t* first,

@@ -2986,6 +2986,7 @@ Function,-,nfc_legic_listener_set_tx_delay,void,"Nfc*, uint32_t"
 Function,-,nfc_legic_poller_cancel_next,void,Nfc*
 Function,-,nfc_legic_poller_claim_next,void,Nfc*
 Function,-,nfc_legic_poller_next_sent,_Bool,Nfc*
+Function,-,nfc_legic_poller_reset_field,void,Nfc*
 Function,-,nfc_legic_poller_set_next,void,"Nfc*, const uint8_t*, size_t, const uint8_t*, size_t"
 Function,-,nfc_legic_poller_set_rx_ack,void,"Nfc*, size_t"
 Function,-,nfc_legic_poller_set_rx_bits,void,"Nfc*, size_t"

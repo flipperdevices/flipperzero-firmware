@@ -436,6 +436,17 @@ void nfc_legic_poller_set_rx_ack(Nfc* instance, size_t window);
 void nfc_legic_poller_set_rx_reduced_gain(Nfc* instance, bool reduced);
 
 /**
+ * @brief Turn the field off and on again from inside a LEGIC Prime poller callback.
+ *
+ * Does what returning NfcCommandReset does between two callbacks, for a
+ * callback that can't return it (a detection): the tag loses power, and the
+ * field is back, guard time included, when this returns.
+ *
+ * @param[in,out] instance pointer to the instance to be used.
+ */
+void nfc_legic_poller_reset_field(Nfc* instance);
+
+/**
  * @brief Queue the LEGIC Prime reader frame that follows the next reply.
  *
  * The frame is sent from the receive path of the next exchange; the poller
