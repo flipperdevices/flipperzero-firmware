@@ -36,6 +36,7 @@ typedef enum {
     NfcCliDumpErrorNotPresent,
     NfcCliDumpErrorFailedToRead,
     NfcCliDumpErrorAuthFailed,
+    NfcCliDumpErrorAborted,
 
     NfcCliDumpErrorNum,
 } NfcCliDumpError;
@@ -47,9 +48,12 @@ typedef struct {
     NfcCliScanner* scanner;
     NfcProtocol desired_protocol;
     uint32_t timeout;
+    bool timeout_set; // --timeout given: overrides per-protocol read timeouts
     FuriSemaphore* sem_done;
 
     NfcCliDumpError result;
+    // The protocol's own reason for NfcCliDumpErrorFailedToRead, or NULL.
+    const char* result_detail;
 
     NfcCliDumpAuthContext auth_ctx;
     MfClassicKeyCache* mfc_key_cache;
