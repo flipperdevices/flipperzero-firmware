@@ -1527,7 +1527,8 @@ MU_TEST(legic_prime_test_lfsr_test) {
 }
 
 /*
- * A MIM256 (legic_prime_test_card()) for the LEGIC poller to read and write
+ * A MIM256 (legic_prime_test_card()), or a MIM1024 with
+ * legic_prime_test_tag_mim1024(), for the LEGIC poller to read and write
  * through the mock's queued frames (nfc_mock.c).  It is a raw NfcEventCallback,
  * not a LegicPrimeListener: that one steps the poller's own keystream
  * (legic_prime_prng.c keeps one global state, which the poller advances for
@@ -1541,9 +1542,7 @@ MU_TEST(legic_prime_test_lfsr_test) {
  * legicrfsim.c ACKs in window 33, after 36 steps.  A frame that fits nothing
  * the poller sends counts as garbled; the tests check there was none.
  */
-#define LEGIC_PRIME_TEST_TAG_CMD_BITS   (9U) // MIM256
-#define LEGIC_PRIME_TEST_TAG_WRITE_BITS LEGIC_PRIME_WRITE_FRAME_BITS(LEGIC_PRIME_TEST_TAG_CMD_BITS)
-#define LEGIC_PRIME_TEST_TAG_NO_ACK     (0xFFU)
+#define LEGIC_PRIME_TEST_TAG_NO_ACK (0xFFU)
 
 typedef enum {
     LegicPrimeTestTagStateIdle,
@@ -1559,7 +1558,9 @@ struct LegicPrimeTestTag {
     LegicPrimeTestLfsr lfsr;
     LegicPrimeTestTagState state;
     uint8_t idle_steps; // before the session's next frame
-    uint8_t mem[LEGIC_PRIME_MEM_SIZE_MIM256];
+    uint8_t cmd_bits; // of a READ frame: the type's address width + 1
+    uint8_t type_code; // the handshake's type reply
+    uint8_t mem[LEGIC_PRIME_MEM_SIZE_MIM1024];
     // Whether a READ's reply passes its CRC (a UID byte's always does; NULL:
     // every reply does), and the bit window of a WRITE's ACK (NO_ACK: none;
     // NULL: no WRITE is ACKed).  Asked before the counts below include the
@@ -1572,7 +1573,7 @@ struct LegicPrimeTestTag {
     // Handshakes that reached the ACK: the current session's number, from 1.
     // The poller's detection handshake gets no ACK.
     uint16_t sessions;
-    uint8_t session_reads[LEGIC_PRIME_MEM_SIZE_MIM256]; // READs of each byte this session
+    uint8_t session_reads[LEGIC_PRIME_MEM_SIZE_MIM1024]; // READs of each byte this session
     uint16_t session_writes;
     uint16_t writes; // WRITEs with a valid CRC, in all sessions
     uint16_t silent_addr; // the last of them left without an ACK
@@ -1594,7 +1595,7 @@ static void
 static void legic_prime_test_tag_read(LegicPrimeTestTag* tag, uint32_t cmd) {
     const uint16_t addr = cmd >> 1;
     const uint8_t byte = tag->mem[addr];
-    uint8_t crc = legic_prime_crc4(cmd, LEGIC_PRIME_TEST_TAG_CMD_BITS, byte);
+    uint8_t crc = legic_prime_crc4(cmd, tag->cmd_bits, byte);
     // A reply that fails its CRC: one CRC bit flipped.
     if(addr >= LEGIC_PRIME_UID_SIZE && tag->read_ok && !tag->read_ok(tag, addr)) crc ^= 1;
     const bool lost = tag->read_lost && tag->read_lost(tag, addr);
@@ -1603,10 +1604,10 @@ static void legic_prime_test_tag_read(LegicPrimeTestTag* tag, uint32_t cmd) {
 }
 
 static void legic_prime_test_tag_write(LegicPrimeTestTag* tag, uint32_t frame) {
-    const uint16_t addr = (frame >> 1) & 0xFF;
-    const uint8_t byte = (frame >> LEGIC_PRIME_TEST_TAG_CMD_BITS) & 0xFF;
-    const uint8_t crc = (frame >> (LEGIC_PRIME_TEST_TAG_CMD_BITS + 8)) & 0x0F;
-    if(crc != legic_prime_crc4(addr << 1, LEGIC_PRIME_TEST_TAG_CMD_BITS, byte)) {
+    const uint16_t addr = (frame >> 1) & ((1u << (tag->cmd_bits - 1)) - 1);
+    const uint8_t byte = (frame >> tag->cmd_bits) & 0xFF;
+    const uint8_t crc = (frame >> (tag->cmd_bits + 8)) & 0x0F;
+    if(crc != legic_prime_crc4(addr << 1, tag->cmd_bits, byte)) {
         tag->garbled++;
         return;
     }
@@ -1637,7 +1638,7 @@ static NfcCommand legic_prime_test_tag_callback(NfcEvent event, void* context) {
 
     const BitBuffer* rx = event.data.buffer;
     const size_t bits = bit_buffer_get_size(rx);
-    if(bits == 0 || bits > LEGIC_PRIME_TEST_TAG_WRITE_BITS) {
+    if(bits == 0 || bits > LEGIC_PRIME_WRITE_FRAME_BITS(tag->cmd_bits)) {
         tag->garbled++;
         tag->state = LegicPrimeTestTagStateIdle;
         return NfcCommandContinue;
@@ -1651,7 +1652,7 @@ static NfcCommand legic_prime_test_tag_callback(NfcEvent event, void* context) {
     if(bits == LEGIC_PRIME_IV_BITS) {
         // The IV is sent plain and starts a handshake in any state.
         legic_prime_test_lfsr_init(&tag->lfsr, value);
-        legic_prime_test_tag_reply(tag, 0x1D, LEGIC_PRIME_TYPE_BITS, false); // MIM256
+        legic_prime_test_tag_reply(tag, tag->type_code, LEGIC_PRIME_TYPE_BITS, false);
         tag->state = LegicPrimeTestTagStateWaitAck;
         return NfcCommandContinue;
     }
@@ -1673,9 +1674,9 @@ static NfcCommand legic_prime_test_tag_callback(NfcEvent event, void* context) {
             tag->garbled++;
             tag->state = LegicPrimeTestTagStateIdle;
         }
-    } else if(bits == LEGIC_PRIME_TEST_TAG_CMD_BITS && (value & 1u)) {
+    } else if(bits == tag->cmd_bits && (value & 1u)) {
         legic_prime_test_tag_read(tag, value);
-    } else if(bits == LEGIC_PRIME_TEST_TAG_WRITE_BITS && !(value & 1u)) {
+    } else if(bits == LEGIC_PRIME_WRITE_FRAME_BITS(tag->cmd_bits) && !(value & 1u)) {
         legic_prime_test_tag_write(tag, value);
     } else {
         tag->garbled++;
@@ -1690,8 +1691,10 @@ static LegicPrimeTestTag* legic_prime_test_tag_start(
     LegicPrimeTestTag* tag = malloc(sizeof(LegicPrimeTestTag));
     memset(tag, 0, sizeof(LegicPrimeTestTag));
     LegicPrimeData* card = legic_prime_test_card();
-    memcpy(tag->mem, card->data, sizeof(tag->mem));
+    memcpy(tag->mem, card->data, LEGIC_PRIME_MEM_SIZE_MIM256);
     legic_prime_free(card);
+    tag->cmd_bits = 9; // MIM256
+    tag->type_code = 0x1D;
     tag->read_ok = read_ok;
     tag->write_ack = write_ack;
     tag->tx = bit_buffer_alloc(8);
@@ -1942,15 +1945,17 @@ MU_TEST(legic_prime_write_unacked_cleared_test) {
 // reads bytes 0-3, 0-3 and 3 again, and the range's first READ follows.
 // Exchange 10's keystream is 0x054, which byte 30 = 0x54 matches with its
 // CRC-4 of 0: that reply is 0x000 on air, and the tag sends no subcarrier.
-static uint32_t legic_prime_test_exchange10_keystream(void) {
+// The keystream of a session's READ number `exchange` (from 1, the READ
+// chained behind the reader's ACK), whatever the bytes read: READs of
+// cmd_bits each, one behind the other's reply.
+static uint32_t legic_prime_test_read_keystream(uint8_t cmd_bits, uint8_t exchange) {
     LegicPrimeExchange ex;
     legic_prime_poller_build_iv(&ex, 0x55);
     legic_prime_poller_build(&ex, 0x39, 6, LEGIC_PRIME_STEPS_AFTER_REPLY, 0);
-    legic_prime_poller_build(&ex, (0 << 1) | 1, 9, LEGIC_PRIME_STEPS_AFTER_READER_ACK, 12);
-    for(uint8_t i = 0; i < 8; i++) {
-        legic_prime_poller_build(&ex, (0 << 1) | 1, 9, LEGIC_PRIME_STEPS_AFTER_REPLY, 12);
+    legic_prime_poller_build(&ex, 1, cmd_bits, LEGIC_PRIME_STEPS_AFTER_READER_ACK, 12);
+    for(uint8_t i = 1; i < exchange; i++) {
+        legic_prime_poller_build(&ex, 1, cmd_bits, LEGIC_PRIME_STEPS_AFTER_REPLY, 12);
     }
-    legic_prime_poller_build(&ex, (30 << 1) | 1, 9, LEGIC_PRIME_STEPS_AFTER_REPLY, 12);
     return ex.ks;
 }
 
@@ -1973,7 +1978,7 @@ MU_TEST(legic_prime_silent_reply_test) {
     // the byte and exchange 12 confirms it.  Without the completion every session would end at
     // exchange 10 with a Timeout, as on the bench before the fix.  The same read on a real
     // MIM256 took 3-5 sessions with a FWT timeout each, and 1 session with the completion.
-    mu_assert_int_eq(0x054, legic_prime_test_exchange10_keystream());
+    mu_assert_int_eq(0x054, legic_prime_test_read_keystream(9, 10));
     mu_assert_int_eq(0, legic_prime_crc4((30 << 1) | 1, 9, 0x54));
     LegicPrimeTestTag* tag = legic_prime_test_tag_start(NULL, NULL);
     tag->mem[30] = 0x54;
@@ -2019,6 +2024,52 @@ MU_TEST(legic_prime_silent_reply_not_kept_test) {
     mu_assert_int_eq(0, done);
     mu_assert(value != 0x54, "a lost reply's keystream confirmed as byte 30\r\n");
     mu_assert(sessions > 1, "the read gave up after one session\r\n");
+}
+
+// Makes the test tag a MIM1024: 11-bit READs, type reply 0x3D.  Bytes past
+// the MIM256 card's 256 stay 0x00.
+static void legic_prime_test_tag_mim1024(LegicPrimeTestTag* tag) {
+    tag->cmd_bits = 11;
+    tag->type_code = 0x3D;
+}
+
+// Reads byte 30 alone from a MIM1024 whose UID byte `addr` is `value`, which
+// the UID check reads silently once: it must complete in one session.
+static void legic_prime_test_silent_uid_byte(uint16_t addr, uint8_t value) {
+    LegicPrimeTestTag* tag = legic_prime_test_tag_start(NULL, NULL);
+    legic_prime_test_tag_mim1024(tag);
+    tag->mem[addr] = value;
+    const uint8_t expected = tag->mem[30];
+    uint8_t byte = ~expected;
+    uint16_t done = 0;
+    const LegicPrimeError error = legic_prime_test_read_byte(30, &byte, &done);
+    const uint16_t sessions = tag->sessions;
+    const uint16_t garbled = tag->garbled;
+    legic_prime_test_tag_stop(tag);
+    mu_assert_int_eq(0, garbled);
+    mu_assert_int_eq(LegicPrimeErrorNone, error);
+    mu_assert_int_eq(1, done);
+    mu_assert_int_eq(expected, byte);
+    mu_assert_int_eq(1, sessions);
+}
+
+MU_TEST(legic_prime_silent_uid_first_read_test) {
+    // A MIM1024 with UID[0] = 0xD4: exchange 1, the UID check's first READ of byte 0, has
+    // keystream 0x4D4, so the reply is silent.  It is not kept, and byte 0 is kept from its
+    // next READ (exchange 5) and confirmed by the one after (exchange 9): the UID check takes
+    // one READ more and the session goes on.
+    mu_assert_int_eq(0x4D4, legic_prime_test_read_keystream(11, 1));
+    mu_assert_int_eq(4, legic_prime_crc4((0 << 1) | 1, 11, 0xD4));
+    legic_prime_test_silent_uid_byte(0, 0xD4);
+}
+
+MU_TEST(legic_prime_silent_uid_last_read_test) {
+    // A MIM1024 with UID[3] = 0x33, the card the silent-reply fix was found on: exchange 9,
+    // the READ of byte 3 behind the UID check, has keystream 0x433 and is silent.  Without the
+    // HAL's completion of a silent claimed READ every session ended there with a Timeout.
+    mu_assert_int_eq(0x433, legic_prime_test_read_keystream(11, 9));
+    mu_assert_int_eq(4, legic_prime_crc4((3 << 1) | 1, 11, 0x33));
+    legic_prime_test_silent_uid_byte(3, 0x33);
 }
 
 static void legic_prime_file_test(LegicPrimeType type) {
@@ -2122,6 +2173,8 @@ MU_TEST_SUITE(nfc) {
     MU_RUN_TEST(legic_prime_write_unacked_cleared_test);
     MU_RUN_TEST(legic_prime_silent_reply_test);
     MU_RUN_TEST(legic_prime_silent_reply_not_kept_test);
+    MU_RUN_TEST(legic_prime_silent_uid_first_read_test);
+    MU_RUN_TEST(legic_prime_silent_uid_last_read_test);
     MU_RUN_TEST(legic_prime_mim22_file_test);
     MU_RUN_TEST(legic_prime_mim256_file_test);
     MU_RUN_TEST(legic_prime_mim1024_file_test);
