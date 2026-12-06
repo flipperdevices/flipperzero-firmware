@@ -98,6 +98,8 @@ struct Nfc {
     NfcMessageData legic_sent_frame;
     bool legic_claim_requested;
     int32_t legic_rx_ack_window; // set_rx_ack() for the next exchange, -1: data reply
+    size_t legic_rx_bits; // set_rx_bits(): the reply length of the next exchange
+    uint8_t legic_silent_replies; // claimed data READs in a row with a silent reply
     // LEGIC listener: the callback answered the frame it was given.
     bool legic_replied;
 
@@ -455,9 +457,17 @@ NfcError nfc_iso14443a_listener_tx_custom_parity(Nfc* instance, const BitBuffer*
  * so an answer always belongs to the frame just sent, and a sent frame that
  * nobody claims leaves nothing behind for the next exchange.  The HAL's
  * timing vetoes (a launch too late, a late wake-up) are not modelled.
+ *
+ * A tag sends no subcarrier for a reply that is 0x000 on air, so the HAL sees
+ * it as no reply at all (no RxStart).  It completes the silent window of a
+ * claimed data READ as zero bits and still sends the queued frame, at most
+ * LEGIC_RX_MAX_SILENT_REPLIES (2) times in a row; any other silent exchange
+ * times out.  The same goes here for an all-zero answer and for none.
  */
 // Only bounds a listener that never answers.
-#define NFC_LEGIC_ANSWER_TIMEOUT_MS (1000)
+#define NFC_LEGIC_ANSWER_TIMEOUT_MS  (1000)
+// furi_hal_nfc_legic.c LEGIC_RX_MAX_SILENT_REPLIES
+#define NFC_LEGIC_MAX_SILENT_REPLIES (2U)
 
 static void nfc_legic_frame_set(NfcMessageData* frame, const uint8_t* data, size_t bits) {
     furi_check(bits <= sizeof(frame->data) * 8);
@@ -476,6 +486,15 @@ static bool nfc_legic_frame_equals(const NfcMessageData* frame, const BitBuffer*
     if(!tail_bits) return true;
     const uint8_t tail_mask = (1u << tail_bits) - 1;
     return ((data[whole] ^ frame->data[whole]) & tail_mask) == 0;
+}
+
+// True if the reply has no '1' bit: no subcarrier on air.
+static bool nfc_legic_reply_silent(const NfcMessage* answer) {
+    if(answer->type != NfcMessageTypeTx) return true;
+    for(size_t i = 0; i < answer->data.data_bits; i++) {
+        if((answer->data.data[i / 8] >> (i % 8)) & 1u) return false;
+    }
+    return true;
 }
 
 // One frame to the listener; true if its answer is a reply.
@@ -502,7 +521,6 @@ static NfcError
     instance->legic_rx_ack_window = -1;
 
     NfcMessage answer;
-    bool replied;
     if(claims) {
         // The HAL ignores tx_buffer on a claim: the frame is on air already.
         // The mock still has it, so it checks that the poller claims with
@@ -510,15 +528,27 @@ static NfcError
         // as the reply to another.
         furi_check(nfc_legic_frame_equals(&instance->legic_sent_frame, tx_buffer));
         answer = instance->legic_next_answer;
-        replied = answer.type == NfcMessageTypeTx;
     } else {
+        // As the HAL's tx(): only a claimed exchange may complete silently.
+        instance->legic_silent_replies = 0;
         NfcMessageData frame;
         nfc_legic_frame_set(
             &frame, bit_buffer_get_data(tx_buffer), bit_buffer_get_size(tx_buffer));
-        replied = nfc_legic_poller_send(&frame, &answer);
+        nfc_legic_poller_send(&frame, &answer);
     }
-    // Nothing received: what set_next() queued stays queued, as in the HAL.
-    if(!replied) return NfcErrorTimeout;
+    if(nfc_legic_reply_silent(&answer)) {
+        // Nothing received: what set_next() queued stays queued, as in the HAL.
+        if(!claims || ack_window >= 0 ||
+           instance->legic_silent_replies >= NFC_LEGIC_MAX_SILENT_REPLIES) {
+            return NfcErrorTimeout;
+        }
+        instance->legic_silent_replies++;
+        answer.type = NfcMessageTypeTx;
+        answer.data.data_bits = instance->legic_rx_bits;
+        memset(answer.data.data, 0, sizeof(answer.data.data));
+    } else {
+        instance->legic_silent_replies = 0;
+    }
     bit_buffer_copy_bits(rx_buffer, answer.data.data, answer.data.data_bits);
 
     if(instance->legic_next_count) {
@@ -668,8 +698,9 @@ void nfc_felica_listener_timer_anticol_stop(Nfc* instance) {
 void nfc_legic_poller_set_rx_bits(Nfc* instance, size_t bits) {
     furi_check(instance);
     furi_check(instance->mode == NfcModePoller);
+    furi_check(bits >= 1 && bits <= 64);
 
-    UNUSED(bits);
+    instance->legic_rx_bits = bits;
 }
 
 void nfc_legic_poller_set_rx_ack(Nfc* instance, size_t window) {
@@ -727,6 +758,7 @@ void nfc_legic_poller_cancel_next(Nfc* instance) {
     instance->legic_next_count = 0;
     instance->legic_next_sent = false;
     instance->legic_claim_requested = false;
+    instance->legic_silent_replies = 0;
 }
 
 void nfc_legic_listener_set_ref_to_frame_end(Nfc* instance, uint32_t extra_fc) {
