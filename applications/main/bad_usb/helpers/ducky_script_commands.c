@@ -11,6 +11,36 @@ typedef struct {
     int32_t param;
 } DuckyCmd;
 
+static int32_t ducky_fnc_lang(BadUsbScript* bad_usb, const char* line, int32_t param) {
+    UNUSED(param);
+    const char* name = line + strlen("DUCKY_LANG");
+    while(*name == ''' ''' || *name == '''\t''') name++;
+    if(!name[0]) {
+        ducky_error(bad_usb, "No layout specified");
+        return SCRIPT_STATE_ERROR;
+    }
+    FuriString* path = furi_string_alloc_printf(EXT_PATH("badusb/assets/layouts/%s.kl"), name);
+    bool loaded = false;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    if(storage_file_open(file, furi_string_get_cstr(path), FSAM_READ, FSOM_OPEN_EXISTING)) {
+        uint16_t buf[128];
+        if(storage_file_read(file, buf, sizeof(buf)) == sizeof(buf)) {
+            memcpy(bad_usb->layout, buf, sizeof(buf));
+            loaded = true;
+        }
+        storage_file_close(file);
+    }
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    furi_string_free(path);
+    if(!loaded) {
+        ducky_error(bad_usb, "Invalid layout %s", name);
+        return SCRIPT_STATE_ERROR;
+    }
+    return 0;
+}
+
 static int32_t ducky_fnc_delay(BadUsbScript* bad_usb, const char* line, int32_t param) {
     UNUSED(param);
 
@@ -285,6 +315,7 @@ static const DuckyCmd ducky_commands[] = {
     {"MOUSE_MOVE", ducky_fnc_mouse_move, -1},
     {"MOUSESCROLL", ducky_fnc_mouse_scroll, -1},
     {"MOUSE_SCROLL", ducky_fnc_mouse_scroll, -1},
+    {"DUCKY_LANG", ducky_fnc_lang, 0},
 };
 
 #define TAG "BadUsb"
