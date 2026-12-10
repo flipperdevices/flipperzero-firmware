@@ -1,3 +1,5 @@
+#pragma once
+
 #include "felica_listener.h"
 
 #include <nfc/nfc_i.h>
@@ -8,8 +10,19 @@
 #define FELICA_LISTENER_WRITE_BLOCK_COUNT_MAX (2U)
 #define FELICA_LISTENER_WRITE_BLOCK_COUNT_MIN (1U)
 
-#define FELICA_LISTENER_MODE_UNAUTHENTICATED (0U)
-#define FELICA_LISTENER_MODE_AUTHENTICATED   (3U)
+/* Card modes. FeliCa Card User's Manual (unofficial) §5; JIS X 6319-4:2026 §10.2, Fig. 44.
+ * Mode 0: power-up state. Authentication1 -> Mode 1. Authentication2 -> Mode 2.
+ * Mode 3 is only entered by the issuing commands, which this listener does not implement.
+ * Request Response reports the value as-is. The FeliCa Lite(-S) workflow stays in Mode 0.
+ * The command x mode table is next to the dispatcher in felica_listener.c. */
+#define FELICA_LISTENER_MODE_0 (0U)
+#define FELICA_LISTENER_MODE_1 (1U)
+#define FELICA_LISTENER_MODE_2 (2U)
+#define FELICA_LISTENER_MODE_3 (3U)
+
+/* The System number sits in the upper nibble of IDm byte 0 (unofficial manual §3.4.1), so
+ * a card addresses at most 16 Systems through its IDm. */
+#define FELICA_LISTENER_SYSTEM_COUNT_MAX (16U)
 
 #define FELICA_MC_SP_REG_ALL_RW_BYTES_0_1    (0U)
 #define FELICA_MC_ALL_BYTE                   (2U)
@@ -107,15 +120,20 @@ struct FelicaListener {
     uint8_t requested_blocks[FELICA_LISTENER_READ_BLOCK_COUNT_MAX];
     uint8_t mac_calc_start;
     bool rc_written;
+    // Card mode, FELICA_LISTENER_MODE_*. Change it only through felica_listener_set_mode().
     uint8_t mode;
+    // Whether the chip currently answers Polling by itself (ST25R3916 automatic
+    // SENSF_RES). Mirrors the last value programmed by felica_listener_set_mode(), so
+    // the register is only written when it actually changes.
+    bool sensf_res_enabled;
     // Index of the currently selected System (via Polling with a specific System
-    // Code). Real multi-system cards derive a distinct IDm per System by encoding
-    // this index into the upper nibble of the base IDm's first byte - mirrors the
-    // convention used on the poller side when switching Systems.
+    // Code, or a command addressed to that System's IDm). Real multi-system cards
+    // derive a distinct IDm per System by encoding this index into the upper nibble
+    // of the base IDm's first byte - mirrors the convention used on the poller side
+    // when switching Systems. See felica_listener_get_system_idm().
     uint8_t current_system_idx;
 
     // FeliCa Standard DES mutual authentication state
-    uint8_t des_auth_state; // 0=none, 1=auth1 done, 2=auth2 done
     uint8_t r1[8];
     uint8_t r2[8];
     // R2 for the next Authentication 1, drawn from the hardware RNG outside the
@@ -140,15 +158,69 @@ struct FelicaListener {
     void* context;
 };
 
-/** Resets card authentication state after field off, also resets session key and
- * perform post process operations with some blocks.
+/** Power-loss state after field off: System 0, Mode 0, no authentication session
+ * (FeliCa Standard), and the FeliCa Lite(-S) authentication state, session key and
+ * MC/WCNT post-processing. Never touches the RNG.
  *
  * @param      instance  pointer to the listener instance to be used.
  */
 void felica_listener_reset(FelicaListener* instance);
 
-/** Set the card mode and update automatic Polling response behavior. */
+/** Set the card mode and update automatic Polling response behavior.
+ *
+ * The chip answers Polling by itself only in Mode 0: outside Mode 0 a Polling for the
+ * current System must go unanswered and a Polling for another System has to reach the
+ * listener (unofficial manual §5 (8)(9)). The register is written only when the
+ * enabled state changes. */
 void felica_listener_set_mode(FelicaListener* instance, uint8_t mode);
+
+/** Programs the chip's automatic SENSF_RES (on in Mode 0 only) to match instance->mode,
+ * writing the register only when the state differs. Mode changes made through
+ * felica_listener_reset_mode() rely on this being called later, off the response path. */
+void felica_listener_sync_sensf_res(FelicaListener* instance);
+
+/** Discards the FeliCa Standard mutual-authentication session (R1/R2, keys,
+ * Authentication1 lists, command counter). Leaves the mode and r2_next alone, so it is
+ * safe on the RF path and never touches the RNG.
+ *
+ * @param      instance  pointer to the listener instance to be used.
+ */
+void felica_listener_clear_auth_session(FelicaListener* instance);
+
+/** Mode 0 with the authentication session discarded: what Reset Mode, a System switch
+ * and field off share (unofficial manual §4.1.6, §5 (10)).
+ *
+ * @param      instance  pointer to the listener instance to be used.
+ */
+void felica_listener_reset_mode(FelicaListener* instance);
+
+/** Makes `system_idx` the current System. Switching to another System resets the card
+ * to Mode 0 and ends the authentication session (unofficial manual §4.1.6); selecting
+ * the current System changes nothing.
+ *
+ * @param      instance    pointer to the listener instance to be used.
+ * @param      system_idx  index into instance->data->systems.
+ *
+ * @return     true if the current System changed.
+ */
+bool felica_listener_select_system(FelicaListener* instance, uint8_t system_idx);
+
+/** Finds the System a command's IDm addresses.
+ *
+ * FeliCa Standard: the first System, from System 0 upward, whose IDm
+ * (felica_listener_get_system_idm()) equals `idm`. Other workflows: only the current
+ * System's IDm is recognised, as before.
+ *
+ * @param      instance    pointer to the listener instance to be used.
+ * @param      idm         IDm from the request.
+ * @param[out] system_idx  receives the matching System index.
+ *
+ * @return     false if no System of the card has that IDm (the command is ignored).
+ */
+bool felica_listener_find_system_by_idm(
+    const FelicaListener* instance,
+    const FelicaIDm* idm,
+    uint8_t* system_idx);
 
 /** Draws the R2 nonce used by the next Authentication 1 from the hardware RNG.
  *
@@ -175,9 +247,19 @@ void felica_wcnt_increment(FelicaData* data);
  */
 bool felica_listener_check_idm(const FelicaListener* instance, const FelicaIDm* request_idm);
 
+/** Computes the IDm of System `system_idx`: the card's base IDm for System 0, otherwise
+ * the base IDm with the System index in the upper nibble of the first byte (unofficial
+ * manual §3.4.1).
+ *
+ * @param      instance    pointer to the listener instance to be used.
+ * @param      system_idx  System index, below FELICA_LISTENER_SYSTEM_COUNT_MAX.
+ *
+ * @return     IDm of that System.
+ */
+FelicaIDm felica_listener_get_system_idm(const FelicaListener* instance, uint8_t system_idx);
+
 /** Computes the IDm for the currently selected System (instance->current_system_idx),
- * derived from the card's base IDm by encoding the System index into the upper
- * nibble of the first byte.
+ * see felica_listener_get_system_idm().
  *
  * @param      instance  pointer to the listener instance to be used.
  *

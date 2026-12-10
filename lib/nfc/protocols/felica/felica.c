@@ -825,6 +825,14 @@ void felica_des_derive_group_service_key(
     memcpy(result, system->system_key, 8);
 
     for(uint8_t i = 0; i < n; i++) {
+        // The system node (FFFF) is a key-bearing node in its own right: naming it in the
+        // area list folds the system key in again, exactly as the reader does.
+        if(area_codes[i] == 0xFFFF) {
+            uint8_t tmp[8];
+            felica_des_ecb_encrypt(system->system_key, result, tmp);
+            memcpy(result, tmp, 8);
+            continue;
+        }
         uint32_t area_count = simple_array_get_count(system->areas);
         for(uint32_t j = 0; j < area_count; j++) {
             const FelicaArea* area = simple_array_cget(system->areas, j);
@@ -863,15 +871,24 @@ void felica_des_derive_user_service_key(
         if(code == 0xFFFF) {
             node_key = system->system_key;
         } else {
+            bool is_key_free_service = false;
             uint32_t svc_count = simple_array_get_count(system->services);
             for(uint32_t j = 0; j < svc_count; j++) {
                 const FelicaService* svc = simple_array_cget(system->services, j);
                 if(svc->code == code) {
-                    node_key = svc->key;
+                    // An authentication-not-required Service (attribute bit 0 set) may be
+                    // named so the session can reach its data, but it adds no layer to the
+                    // key chain: Kuser is folded from key-bearing nodes only. Folding its
+                    // stored key in as well makes every reader that lists one fail Auth2.
+                    if(felica_service_attr_needs_auth((uint8_t)(code & 0x3F))) {
+                        node_key = svc->key;
+                    } else {
+                        is_key_free_service = true;
+                    }
                     break;
                 }
             }
-            if(node_key == NULL) {
+            if(node_key == NULL && !is_key_free_service) {
                 uint32_t area_count = simple_array_get_count(system->areas);
                 for(uint32_t j = 0; j < area_count; j++) {
                     const FelicaArea* area = simple_array_cget(system->areas, j);

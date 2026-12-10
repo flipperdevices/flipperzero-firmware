@@ -190,13 +190,14 @@ bool felica_listener_check_block_list_size(
         return true;
     }
 
-    // Standard mode: auth and encrypted commands have variable-length payloads parsed in handlers
+    // Standard mode: these commands are not Lite block lists. Their lengths are checked
+    // by the dispatcher (fixed-size commands) or by their handlers.
     if(instance->data->workflow_type == FelicaStandard &&
        (req->header.code == FELICA_CMD_READ_WITHOUT_ENCRYPTION ||
         req->header.code == FELICA_CMD_WRITE_WITHOUT_ENCRYPTION ||
         req->header.code == FELICA_CMD_AUTHENTICATION1 ||
         req->header.code == FELICA_CMD_AUTHENTICATION2 || req->header.code == FELICA_CMD_READ ||
-        req->header.code == FELICA_CMD_WRITE)) {
+        req->header.code == FELICA_CMD_WRITE || req->header.code == FELICA_CMD_RESET_MODE)) {
         return true;
     }
 
@@ -218,8 +219,9 @@ bool felica_listener_check_block_list_size(
     return valid;
 }
 
-FelicaIDm felica_listener_get_current_idm(const FelicaListener* instance) {
+FelicaIDm felica_listener_get_system_idm(const FelicaListener* instance, uint8_t system_idx) {
     furi_assert(instance);
+    furi_assert(system_idx < FELICA_LISTENER_SYSTEM_COUNT_MAX);
 
     FelicaIDm idm = instance->data->idm;
     // System 0 uses the card's base IDm untouched - only non-zero System indices get
@@ -227,10 +229,16 @@ FelicaIDm felica_listener_get_current_idm(const FelicaListener* instance) {
     // would corrupt the base IDm's real upper nibble for cards where it isn't already
     // zero, making the emulated card report an IDm inconsistent with what the reader
     // saw during the initial (hardware-handled) wildcard Polling.
-    if(instance->current_system_idx != 0) {
-        idm.data[0] = (uint8_t)((idm.data[0] & 0x0F) | (instance->current_system_idx << 4));
+    if(system_idx != 0) {
+        idm.data[0] = (uint8_t)((idm.data[0] & 0x0F) | (system_idx << 4));
     }
     return idm;
+}
+
+FelicaIDm felica_listener_get_current_idm(const FelicaListener* instance) {
+    furi_assert(instance);
+
+    return felica_listener_get_system_idm(instance, instance->current_system_idx);
 }
 
 bool felica_listener_check_idm(const FelicaListener* instance, const FelicaIDm* request_idm) {
@@ -241,6 +249,40 @@ bool felica_listener_check_idm(const FelicaListener* instance, const FelicaIDm* 
     return memcmp(idm.data, request_idm->data, 8) == 0;
 }
 
+bool felica_listener_find_system_by_idm(
+    const FelicaListener* instance,
+    const FelicaIDm* idm,
+    uint8_t* system_idx) {
+    furi_assert(instance);
+    furi_assert(idm);
+    furi_assert(system_idx);
+
+    // Only FeliCa Standard dumps hold several Systems. Lite(-S) keeps answering to the
+    // IDm of the current System alone, as it always has.
+    if(instance->data->workflow_type != FelicaStandard) {
+        if(!felica_listener_check_idm(instance, idm)) return false;
+        *system_idx = instance->current_system_idx;
+        return true;
+    }
+
+    // Each System has its own IDm (unofficial manual §3.4.1). Compare from System 0
+    // upward so a base IDm whose upper nibble is already set resolves to System 0.
+    // A Standard dump without any System still has the base IDm of System 0.
+    uint32_t system_count = simple_array_get_count(instance->data->systems);
+    if(system_count == 0) system_count = 1;
+    if(system_count > FELICA_LISTENER_SYSTEM_COUNT_MAX) {
+        system_count = FELICA_LISTENER_SYSTEM_COUNT_MAX;
+    }
+    for(uint32_t i = 0; i < system_count; i++) {
+        const FelicaIDm system_idm = felica_listener_get_system_idm(instance, (uint8_t)i);
+        if(memcmp(system_idm.data, idm->data, sizeof(system_idm.data)) == 0) {
+            *system_idx = (uint8_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
 void felica_listener_refill_r2(FelicaListener* instance) {
     furi_assert(instance);
 
@@ -249,37 +291,83 @@ void felica_listener_refill_r2(FelicaListener* instance) {
 
 void felica_listener_set_mode(FelicaListener* instance, uint8_t mode) {
     furi_assert(instance);
+    furi_assert(mode <= FELICA_LISTENER_MODE_3);
 
     instance->mode = mode;
-    nfc_felica_listener_set_sensf_res_enabled(
-        instance->nfc, mode != FELICA_LISTENER_MODE_AUTHENTICATED);
+    felica_listener_sync_sensf_res(instance);
+}
+
+void felica_listener_sync_sensf_res(FelicaListener* instance) {
+    furi_assert(instance);
+
+    // While the automatic SENSF_RES is on, the ST25R3916 answers a Polling for System 0
+    // (or FFFF) without the listener seeing it. That is right in Mode 0 only: once the
+    // card has left Mode 0 it must not answer a Polling for the current System, and a
+    // Polling for another System has to reach the listener so it can switch
+    // (unofficial manual §5 (8)(9)). Most mode changes keep the same setting (e.g. a
+    // Read Without Encryption confirming Mode 0), so skip the SPI write for those.
+    const bool sensf_res_enabled = (instance->mode == FELICA_LISTENER_MODE_0);
+    if(instance->sensf_res_enabled != sensf_res_enabled) {
+        nfc_felica_listener_set_sensf_res_enabled(instance->nfc, sensf_res_enabled);
+        instance->sensf_res_enabled = sensf_res_enabled;
+    }
+}
+
+void felica_listener_clear_auth_session(FelicaListener* instance) {
+    furi_assert(instance);
+
+    instance->des_comm_counter = 0;
+    instance->auth_area_count = 0;
+    instance->auth_service_count = 0;
+    instance->auth_system_idx = 0;
+    memset(instance->r1, 0, sizeof(instance->r1));
+    memset(instance->r2, 0, sizeof(instance->r2));
+    memset(instance->des_user_key, 0, sizeof(instance->des_user_key));
+    memset(instance->des_group_key, 0, sizeof(instance->des_group_key));
+    // r2_next is kept: it is the nonce for the next Authentication1, primed in
+    // felica_listener_alloc() and refreshed after each Authentication1 response.
+    // Drawing a new one here would put the RNG on the RF path (or in Field Off).
+}
+
+void felica_listener_reset_mode(FelicaListener* instance) {
+    furi_assert(instance);
+
+    felica_listener_clear_auth_session(instance);
+    // Deferred: the chip follows at felica_listener_sync_sensf_res(), which the frame
+    // loop calls once any response is out.
+    instance->mode = FELICA_LISTENER_MODE_0;
+}
+
+bool felica_listener_select_system(FelicaListener* instance, uint8_t system_idx) {
+    furi_assert(instance);
+
+    if(system_idx == instance->current_system_idx) return false;
+
+    // "現在操作されているシステムが切り替わりMode0にリセットされます" - switching the
+    // System resets the card to Mode 0 (unofficial manual §4.1.6). The session belongs
+    // to the System it was opened on, so it ends here too.
+    instance->current_system_idx = system_idx;
+    felica_listener_reset_mode(instance);
+    return true;
 }
 
 void felica_listener_reset(FelicaListener* instance) {
     furi_assert(instance);
 
+    // FeliCa Lite(-S) authentication state.
     instance->auth.context.auth_status.internal = false;
     instance->auth.context.auth_status.external = false;
     instance->data->data.fs.state.data[0] = 0;
     instance->rc_written = false;
-    felica_listener_set_mode(instance, FELICA_LISTENER_MODE_UNAUTHENTICATED);
-    instance->current_system_idx = 0;
     memset(instance->auth.session_key.data, 0, FELICA_DATA_BLOCK_SIZE);
 
-    // Reset DES Standard auth state
-    instance->des_auth_state = 0;
-    instance->des_comm_counter = 0;
-    instance->auth_area_count = 0;
-    instance->auth_service_count = 0;
-    instance->auth_system_idx = 0;
-    memset(instance->r1, 0, 8);
-    memset(instance->r2, 0, 8);
-    // No refill here: this runs from the Field Off event on the NFC worker thread,
-    // and the RNG spins on a hardware semaphore shared with the radio core. r2_next
-    // is primed in felica_listener_alloc() and refreshed after each Authentication 1
-    // response, so a nonce is always available without drawing one on the RF path.
-    memset(instance->des_user_key, 0, 8);
-    memset(instance->des_group_key, 0, 8);
+    // Power loss puts the card in Mode 0 (unofficial manual §5 (2); JIS X 6319-4 §10.2)
+    // on System 0, the System whose IDm the chip announces in its own Polling answers.
+    // This runs from the Field Off event on the NFC worker thread: nothing in here may
+    // draw from the RNG, which spins on a hardware semaphore shared with the radio core.
+    instance->current_system_idx = 0;
+    felica_listener_reset_mode(instance);
+    felica_listener_sync_sensf_res(instance);
 
     memcpy(instance->data->data.fs.mc.data, instance->mc_shadow.data, FELICA_DATA_BLOCK_SIZE);
 
@@ -716,12 +804,12 @@ static void felica_handler_write_state_block(
     const uint8_t block_number,
     const FelicaBlockData* data_block) {
     felica_handler_write_block(instance, block_number, data_block);
+    // The STATE block records FeliCa Lite-S external authentication. It is not a card
+    // mode: a Lite-S card keeps answering Polling (and the chip keeps answering it by
+    // itself) after authenticating, so the mode stays as it is.
     bool state = instance->data->data.fs.state.data[0] == 0x01;
     instance->auth.context.auth_status.external = state;
     instance->auth.context.auth_status.internal = state;
-    felica_listener_set_mode(
-        instance,
-        state ? FELICA_LISTENER_MODE_AUTHENTICATED : FELICA_LISTENER_MODE_UNAUTHENTICATED);
 }
 
 static void felica_handler_write_id_block(

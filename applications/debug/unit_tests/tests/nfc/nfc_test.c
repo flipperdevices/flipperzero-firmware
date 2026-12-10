@@ -873,18 +873,190 @@ MU_TEST(felica_standard_duplicate_block_rejected) {
     nfc_device_free(nfc_device);
 }
 
-MU_TEST(felica_mode3_polling_suppressed_until_field_off) {
-    Nfc* nfc = nfc_alloc();
+/* FeliCa Standard listener: modes and System selection.
+ *
+ * The card below has System 0 (0003) and System 1 (FE00). System 1's IDm is the base
+ * IDm with 1 in the upper nibble of byte 0 (felica_listener_get_system_idm()).
+ * Mode 1/2 are entered with felica_listener_set_mode(), standing in for a successful
+ * Authentication1/2. */
+
+#define FELICA_TEST_SYSTEM_CODE_0 (0x0003U)
+#define FELICA_TEST_SYSTEM_CODE_1 (0xFE00U)
+#define FELICA_TEST_SERVICE_CODE  (0x100BU) // random, read-only, no authentication
+#define FELICA_TEST_BUFFER_SIZE   (256U)
+#define FELICA_TEST_FWT_FC        (200000U)
+
+static const uint8_t felica_test_idm[FELICA_IDM_SIZE] =
+    {0x01, 0x01, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
+static const uint8_t felica_test_idm_system_1[FELICA_IDM_SIZE] =
+    {0x11, 0x01, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
+static const uint8_t felica_test_pmm[FELICA_PMM_SIZE] =
+    {0x01, 0x20, 0x22, 0x04, 0x27, 0x67, 0x4D, 0x00};
+
+static FelicaData* felica_test_standard_data_alloc(void) {
     FelicaData* data = felica_alloc();
     felica_reset(data);
+    data->workflow_type = FelicaStandard;
+    memcpy(data->idm.data, felica_test_idm, FELICA_IDM_SIZE);
+    memcpy(data->pmm.data, felica_test_pmm, FELICA_PMM_SIZE);
 
-    FelicaListener listener = {
-        .nfc = nfc,
-        .data = data,
-        .des_auth_state = 2,
+    simple_array_init(data->systems, 2);
+    FelicaSystem* system0 = simple_array_get(data->systems, 0);
+    system0->system_code = FELICA_TEST_SYSTEM_CODE_0;
+    system0->system_code_idx = 0;
+    FelicaSystem* system1 = simple_array_get(data->systems, 1);
+    system1->system_code = FELICA_TEST_SYSTEM_CODE_1;
+    system1->system_code_idx = 1;
+
+    // System 0: root area, one readable service with one block
+    simple_array_init(system0->areas, 1);
+    FelicaArea* area = simple_array_get(system0->areas, 0);
+    area->code = 0x0000;
+    area->end_code = 0xFFFE;
+    simple_array_init(system0->services, 1);
+    FelicaService* service = simple_array_get(system0->services, 0);
+    service->code = FELICA_TEST_SERVICE_CODE;
+    service->attr = FELICA_TEST_SERVICE_CODE & 0x3F;
+    simple_array_init(system0->public_blocks, 1);
+    FelicaPublicBlock* block = simple_array_get(system0->public_blocks, 0);
+    block->service_code = FELICA_TEST_SERVICE_CODE;
+    block->block_idx = 0;
+    memset(block->block.data, 0x5A, FELICA_DATA_BLOCK_SIZE);
+
+    return data;
+}
+
+static FelicaListener* felica_test_listener_alloc(Nfc* nfc, FelicaData* data) {
+    // Built by hand (as felica_listener_alloc() would) so the test can drive the mode.
+    FelicaListener* listener = malloc(sizeof(FelicaListener));
+    listener->nfc = nfc;
+    listener->data = data;
+    listener->tx_buffer = bit_buffer_alloc(FELICA_TEST_BUFFER_SIZE);
+    listener->rx_buffer = bit_buffer_alloc(FELICA_TEST_BUFFER_SIZE);
+    listener->sensf_res_enabled = false;
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_0);
+    return listener;
+}
+
+static void felica_test_listener_free(FelicaListener* listener) {
+    bit_buffer_free(listener->tx_buffer);
+    bit_buffer_free(listener->rx_buffer);
+    free(listener);
+}
+
+/* Listener on the mock NFC transport, frames sent from the test thread. */
+typedef struct {
+    Nfc* listener_nfc;
+    Nfc* poller_nfc;
+    FelicaData* data;
+    FelicaListener* listener;
+    BitBuffer* tx;
+    BitBuffer* rx;
+} FelicaTestBench;
+
+static NfcCommand felica_test_listener_callback(NfcEvent event, void* context) {
+    NfcGenericEvent generic_event = {
+        .protocol = NfcProtocolInvalid,
+        .instance = NULL,
+        .event_data = &event,
     };
-    felica_listener_set_mode(&listener, FELICA_LISTENER_MODE_AUTHENTICATED);
+    return nfc_listener_felica.run(generic_event, context);
+}
 
+static NfcCommand felica_test_poller_callback(NfcEvent event, void* context) {
+    UNUSED(event);
+    UNUSED(context);
+    // Only needed to open the poller side of the mock transport: frames go out
+    // through nfc_poller_trx() from the test thread.
+    return NfcCommandStop;
+}
+
+static FelicaTestBench* felica_test_bench_alloc(void) {
+    FelicaTestBench* bench = malloc(sizeof(FelicaTestBench));
+    bench->data = felica_test_standard_data_alloc();
+    bench->listener_nfc = nfc_alloc();
+    bench->poller_nfc = nfc_alloc();
+    bench->tx = bit_buffer_alloc(FELICA_TEST_BUFFER_SIZE);
+    bench->rx = bit_buffer_alloc(FELICA_TEST_BUFFER_SIZE);
+
+    nfc_config(bench->listener_nfc, NfcModeListener, NfcTechFelica);
+    // As in felica_listener_alloc() for a Standard dump: the chip's own SENSF_RES carries
+    // SYS_C, which is 0000 there, so in Mode 0 it answers FFFF by itself and every real
+    // System Code is left to the listener.
+    nfc_felica_listener_set_sensf_res_data(
+        bench->listener_nfc,
+        felica_test_idm,
+        FELICA_IDM_SIZE,
+        felica_test_pmm,
+        FELICA_PMM_SIZE,
+        0x0000);
+    bench->listener = felica_test_listener_alloc(bench->listener_nfc, bench->data);
+    nfc_start(bench->listener_nfc, felica_test_listener_callback, bench->listener);
+
+    nfc_config(bench->poller_nfc, NfcModePoller, NfcTechFelica);
+    nfc_start(bench->poller_nfc, felica_test_poller_callback, NULL);
+
+    return bench;
+}
+
+static void felica_test_bench_free(FelicaTestBench* bench) {
+    nfc_stop(bench->poller_nfc);
+    nfc_stop(bench->listener_nfc);
+    felica_test_listener_free(bench->listener);
+    nfc_free(bench->poller_nfc);
+    nfc_free(bench->listener_nfc);
+    bit_buffer_free(bench->tx);
+    bit_buffer_free(bench->rx);
+    felica_free(bench->data);
+    free(bench);
+}
+
+// Sends one frame (given without CRC). Returns true if the card answered; the answer,
+// CRC removed, is then in bench->rx.
+static bool felica_test_exchange(FelicaTestBench* bench, const uint8_t* frame, size_t len) {
+    bit_buffer_copy_bytes(bench->tx, frame, len);
+    felica_crc_append(bench->tx);
+    bit_buffer_reset(bench->rx);
+    if(nfc_poller_trx(bench->poller_nfc, bench->tx, bench->rx, FELICA_TEST_FWT_FC) !=
+       NfcErrorNone) {
+        return false;
+    }
+    if(!felica_crc_check(bench->rx)) return false;
+    felica_crc_trim(bench->rx);
+    return true;
+}
+
+// Polling FFFF in Mode 0: answered by the chip, after which frames reach the listener
+static bool felica_test_activate(FelicaTestBench* bench) {
+    const uint8_t polling[] = {0x06, FELICA_CMD_POLLING, 0xFF, 0xFF, 0x00, 0x00};
+    if(!felica_test_exchange(bench, polling, sizeof(polling))) return false;
+    const uint8_t* resp = bit_buffer_get_data(bench->rx);
+    return bit_buffer_get_size_bytes(bench->rx) == 18 && resp[1] == 0x01 &&
+           memcmp(resp + 2, felica_test_idm, FELICA_IDM_SIZE) == 0;
+}
+
+// Request Response to `idm`. Returns the reported mode, or -1 without a valid answer.
+static int felica_test_request_response(FelicaTestBench* bench, const uint8_t* idm) {
+    uint8_t frame[10] = {sizeof(frame), FELICA_CMD_REQUEST_RESPONSE};
+    memcpy(frame + 2, idm, FELICA_IDM_SIZE);
+    if(!felica_test_exchange(bench, frame, sizeof(frame))) return -1;
+    const uint8_t* resp = bit_buffer_get_data(bench->rx);
+    if(bit_buffer_get_size_bytes(bench->rx) != 11 || resp[0] != 11 ||
+       resp[1] != FELICA_CMD_REQUEST_RESPONSE_RESP ||
+       memcmp(resp + 2, idm, FELICA_IDM_SIZE) != 0) {
+        return -1;
+    }
+    return resp[10];
+}
+
+MU_TEST(felica_mode2_polling_suppressed_until_field_off) {
+    Nfc* nfc = nfc_alloc();
+    FelicaData* data = felica_test_standard_data_alloc();
+    FelicaListener* listener = felica_test_listener_alloc(nfc, data);
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_2);
+    listener->auth_service_count = 1;
+
+    // FFFF resolves to System 0, the current System: not accepted outside Mode 0
     const uint8_t polling[] = {6, FELICA_CMD_POLLING, 0xFF, 0xFF, 0, 0};
     BitBuffer* rx_buffer = bit_buffer_alloc(16);
     bit_buffer_append_bytes(rx_buffer, polling, sizeof(polling));
@@ -899,22 +1071,181 @@ MU_TEST(felica_mode3_polling_suppressed_until_field_off) {
         .event_data = &nfc_event,
     };
     mu_assert(
-        nfc_listener_felica.run(generic_event, &listener) == NfcCommandReset,
-        "Mode 3 Polling returned an unexpected command");
-    mu_assert(bit_buffer_get_size(rx_buffer) == 0, "Mode 3 Polling was not consumed");
-    mu_assert(
-        listener.mode == FELICA_LISTENER_MODE_AUTHENTICATED,
-        "Mode changed while suppressing Polling");
+        nfc_listener_felica.run(generic_event, listener) == NfcCommandReset,
+        "Mode 2 Polling returned an unexpected command");
+    mu_assert(bit_buffer_get_size(rx_buffer) == 0, "Mode 2 Polling was not consumed");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_2, "Mode changed while suppressing Polling");
+    mu_assert(listener->auth_service_count == 1, "Session changed while suppressing Polling");
+    mu_assert(!listener->sensf_res_enabled, "Hardware Polling answers enabled in Mode 2");
 
+    listener->current_system_idx = 1;
     nfc_event.type = NfcEventTypeFieldOff;
-    nfc_listener_felica.run(generic_event, &listener);
-    mu_assert(
-        listener.mode == FELICA_LISTENER_MODE_UNAUTHENTICATED, "Field Off did not restore Mode 0");
-    mu_assert(listener.des_auth_state == 0, "Field Off did not clear authentication state");
+    nfc_listener_felica.run(generic_event, listener);
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_0, "Field Off did not restore Mode 0");
+    mu_assert(listener->current_system_idx == 0, "Field Off did not select System 0");
+    mu_assert(listener->auth_service_count == 0, "Field Off did not clear authentication state");
+    mu_assert(listener->sensf_res_enabled, "Field Off did not enable hardware Polling answers");
 
     bit_buffer_free(rx_buffer);
+    felica_test_listener_free(listener);
     felica_free(data);
     nfc_free(nfc);
+}
+
+MU_TEST(felica_request_response_reports_mode) {
+    FelicaTestBench* bench = felica_test_bench_alloc();
+    FelicaListener* listener = bench->listener;
+
+    mu_assert(felica_test_activate(bench), "Polling FFFF not answered by the chip");
+    mu_assert(felica_test_request_response(bench, felica_test_idm) == 0, "Mode 0 not reported");
+
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_1);
+    mu_assert(felica_test_request_response(bench, felica_test_idm) == 1, "Mode 1 not reported");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_1, "Request Response changed Mode 1");
+
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_2);
+    mu_assert(felica_test_request_response(bench, felica_test_idm) == 2, "Mode 2 not reported");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_2, "Request Response changed Mode 2");
+
+    // Fixed-size command: another length is ignored
+    uint8_t longer[11] = {sizeof(longer), FELICA_CMD_REQUEST_RESPONSE};
+    memcpy(longer + 2, felica_test_idm, FELICA_IDM_SIZE);
+    mu_assert(
+        !felica_test_exchange(bench, longer, sizeof(longer)),
+        "Request Response with a wrong length was answered");
+
+    felica_test_bench_free(bench);
+}
+
+MU_TEST(felica_read_without_encryption_only_in_mode_0) {
+    FelicaTestBench* bench = felica_test_bench_alloc();
+    FelicaListener* listener = bench->listener;
+
+    // 06 IDm, 1 service (100B), 1 block (2-byte element, block 0)
+    uint8_t read[16] = {sizeof(read), FELICA_CMD_READ_WITHOUT_ENCRYPTION};
+    memcpy(read + 2, felica_test_idm, FELICA_IDM_SIZE);
+    const uint8_t tail[] = {
+        0x01,
+        FELICA_TEST_SERVICE_CODE & 0xFF,
+        FELICA_TEST_SERVICE_CODE >> 8,
+        0x01,
+        0x80,
+        0x00,
+    };
+    memcpy(read + 10, tail, sizeof(tail));
+
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_1);
+    mu_assert(!felica_test_exchange(bench, read, sizeof(read)), "Read answered in Mode 1");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_1, "Rejected Read changed Mode 1");
+
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_2);
+    mu_assert(!felica_test_exchange(bench, read, sizeof(read)), "Read answered in Mode 2");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_2, "Rejected Read changed Mode 2");
+
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_0);
+    mu_assert(felica_test_activate(bench), "Polling FFFF not answered by the chip");
+    mu_assert(felica_test_exchange(bench, read, sizeof(read)), "Read not answered in Mode 0");
+    const uint8_t* resp = bit_buffer_get_data(bench->rx);
+    mu_assert(
+        resp[1] == FELICA_CMD_READ_WITHOUT_ENCRYPTION + 1 &&
+            memcmp(resp + 2, felica_test_idm, FELICA_IDM_SIZE) == 0,
+        "Unexpected Read response");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_0, "Read left Mode 0");
+
+    felica_test_bench_free(bench);
+}
+
+MU_TEST(felica_reset_mode_returns_to_mode_0) {
+    FelicaTestBench* bench = felica_test_bench_alloc();
+    FelicaListener* listener = bench->listener;
+
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_2);
+    listener->auth_service_count = 1;
+    listener->auth_area_count = 1;
+    listener->des_comm_counter = 5;
+
+    uint8_t reset[12] = {sizeof(reset), FELICA_CMD_RESET_MODE};
+    memcpy(reset + 2, felica_test_idm, FELICA_IDM_SIZE);
+
+    // Without the two reserved bytes the request is malformed and ignored
+    reset[0] = sizeof(reset) - 1;
+    mu_assert(!felica_test_exchange(bench, reset, sizeof(reset) - 1), "Short Reset Mode answered");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_2, "Short Reset Mode changed the mode");
+    reset[0] = sizeof(reset);
+
+    mu_assert(felica_test_exchange(bench, reset, sizeof(reset)), "Reset Mode not answered");
+    const uint8_t* resp = bit_buffer_get_data(bench->rx);
+    mu_assert(bit_buffer_get_size_bytes(bench->rx) == 12, "Reset Mode response length");
+    mu_assert(resp[0] == 12 && resp[1] == FELICA_CMD_RESET_MODE_RESP, "Reset Mode response code");
+    mu_assert(memcmp(resp + 2, felica_test_idm, FELICA_IDM_SIZE) == 0, "Reset Mode response IDm");
+    mu_assert(resp[10] == 0x00 && resp[11] == 0x00, "Reset Mode status flags");
+
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_0, "Reset Mode did not enter Mode 0");
+    mu_assert(listener->current_system_idx == 0, "Reset Mode changed the System");
+    mu_assert(listener->auth_service_count == 0, "Reset Mode kept the session");
+    mu_assert(listener->auth_area_count == 0, "Reset Mode kept the Authentication1 list");
+    mu_assert(listener->des_comm_counter == 0, "Reset Mode kept the command counter");
+    mu_assert(listener->sensf_res_enabled, "Reset Mode did not enable hardware Polling answers");
+
+    felica_test_bench_free(bench);
+}
+
+MU_TEST(felica_polling_other_system_switches_to_mode_0) {
+    FelicaTestBench* bench = felica_test_bench_alloc();
+    FelicaListener* listener = bench->listener;
+
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_2);
+    listener->auth_service_count = 1;
+
+    // The current System is not answered outside Mode 0
+    const uint8_t polling_system_0[] = {0x06, FELICA_CMD_POLLING, 0x00, 0x03, 0x01, 0x00};
+    mu_assert(
+        !felica_test_exchange(bench, polling_system_0, sizeof(polling_system_0)),
+        "Polling for the current System answered in Mode 2");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_2, "Ignored Polling changed the mode");
+
+    // Another System is: switch to it in Mode 0 and answer with its IDm
+    const uint8_t polling_system_1[] = {0x06, FELICA_CMD_POLLING, 0xFE, 0x00, 0x01, 0x00};
+    mu_assert(
+        felica_test_exchange(bench, polling_system_1, sizeof(polling_system_1)),
+        "Polling for another System not answered in Mode 2");
+    const uint8_t* resp = bit_buffer_get_data(bench->rx);
+    mu_assert(bit_buffer_get_size_bytes(bench->rx) == 20 && resp[0] == 20, "Polling length");
+    mu_assert(resp[1] == 0x01, "Polling response code");
+    mu_assert(memcmp(resp + 2, felica_test_idm_system_1, FELICA_IDM_SIZE) == 0, "System 1 IDm");
+    mu_assert(memcmp(resp + 10, felica_test_pmm, FELICA_PMM_SIZE) == 0, "PMm");
+    mu_assert(resp[18] == 0xFE && resp[19] == 0x00, "System Code request data");
+
+    mu_assert(listener->current_system_idx == 1, "Polling did not switch to System 1");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_0, "System switch did not enter Mode 0");
+    mu_assert(listener->auth_service_count == 0, "System switch kept the session");
+
+    felica_test_bench_free(bench);
+}
+
+MU_TEST(felica_command_to_other_system_idm_switches) {
+    FelicaTestBench* bench = felica_test_bench_alloc();
+    FelicaListener* listener = bench->listener;
+
+    felica_listener_set_mode(listener, FELICA_LISTENER_MODE_1);
+    listener->auth_service_count = 1;
+
+    // An IDm no System has is ignored
+    uint8_t unknown_idm[FELICA_IDM_SIZE];
+    memcpy(unknown_idm, felica_test_idm, FELICA_IDM_SIZE);
+    unknown_idm[7] ^= 0xFF;
+    mu_assert(felica_test_request_response(bench, unknown_idm) == -1, "Unknown IDm answered");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_1, "Unknown IDm changed the mode");
+
+    // System 1's IDm: switch to System 1 in Mode 0, then process the command there
+    mu_assert(
+        felica_test_request_response(bench, felica_test_idm_system_1) == 0,
+        "Request Response to System 1 did not report Mode 0");
+    mu_assert(listener->current_system_idx == 1, "IDm did not switch to System 1");
+    mu_assert(listener->mode == FELICA_LISTENER_MODE_0, "System switch did not enter Mode 0");
+    mu_assert(listener->auth_service_count == 0, "System switch kept the session");
+
+    felica_test_bench_free(bench);
 }
 
 MU_TEST(felica_read_auth) {
@@ -1099,7 +1430,12 @@ MU_TEST_SUITE(nfc) {
     MU_RUN_TEST(felica_standard_read);
     MU_RUN_TEST(felica_standard_hex_block_index_load);
     MU_RUN_TEST(felica_standard_duplicate_block_rejected);
-    MU_RUN_TEST(felica_mode3_polling_suppressed_until_field_off);
+    MU_RUN_TEST(felica_mode2_polling_suppressed_until_field_off);
+    MU_RUN_TEST(felica_request_response_reports_mode);
+    MU_RUN_TEST(felica_read_without_encryption_only_in_mode_0);
+    MU_RUN_TEST(felica_reset_mode_returns_to_mode_0);
+    MU_RUN_TEST(felica_polling_other_system_switches_to_mode_0);
+    MU_RUN_TEST(felica_command_to_other_system_idm_switches);
 
     MU_RUN_TEST(slix_file_with_capabilities_test);
     MU_RUN_TEST(slix_set_password_default_cap_correct_pass);

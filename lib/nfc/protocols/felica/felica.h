@@ -72,6 +72,8 @@ extern "C" {
 #define FELICA_CMD_READ_RESP                0x15
 #define FELICA_CMD_WRITE                    0x16
 #define FELICA_CMD_WRITE_RESP               0x17
+#define FELICA_CMD_RESET_MODE               0x3E
+#define FELICA_CMD_RESET_MODE_RESP          0x3F
 
 #define FELICA_SERVICE_ATTRIBUTE_UNAUTH_READ    (0b000001)
 #define FELICA_SERVICE_ATTRIBUTE_READ_ONLY      (0b000010)
