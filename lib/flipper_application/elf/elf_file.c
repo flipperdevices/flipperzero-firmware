@@ -877,6 +877,7 @@ bool elf_file_open(ELFFile* elf, const char* path) {
     elf->sections_count = h.e_shnum;
     elf->section_table = h.e_shoff;
     elf->section_table_strings = sH.sh_offset;
+    elf->section_table_strings_size = sH.sh_size;
     return true;
 }
 
@@ -933,14 +934,61 @@ ElfLoadSectionTableResult elf_file_load_section_table(ELFFile* elf) {
     }
 }
 
+#define ELF_FAST_FIND_MAX_TABLE   (64 * sizeof(Elf32_Shdr))
+#define ELF_FAST_FIND_MAX_STRINGS 1024
+
+/* Find a section by name with two reads: the whole section header table and
+ * the section name table, compared in memory. The plain way below costs a seek
+ * to the header, a seek to its name and a seek back for every section, which
+ * is what makes app lists slow to open (one lookup per .fap for its manifest). */
+static bool elf_find_section_fast(ELFFile* elf, const char* name, Elf32_Shdr* found, bool* ok) {
+    *ok = false;
+    size_t table_size = elf->sections_count * sizeof(Elf32_Shdr);
+    size_t strings_size = elf->section_table_strings_size;
+    if(elf->sections_count < 2 || table_size > ELF_FAST_FIND_MAX_TABLE || strings_size == 0 ||
+       strings_size > ELF_FAST_FIND_MAX_STRINGS) {
+        return false; /* unusual file: let the plain way handle it */
+    }
+
+    Elf32_Shdr* table = malloc(table_size);
+    char* strings = malloc(strings_size + 1);
+    bool read_ok = storage_file_seek(elf->fd, elf->section_table, true) &&
+                   storage_file_read(elf->fd, table, table_size) == table_size &&
+                   storage_file_seek(elf->fd, elf->section_table_strings, true) &&
+                   storage_file_read(elf->fd, strings, strings_size) == strings_size;
+    if(read_ok) {
+        strings[strings_size] = '\0';
+        for(size_t i = 1; i < elf->sections_count; i++) {
+            if(table[i].sh_name < strings_size && strcmp(strings + table[i].sh_name, name) == 0) {
+                *found = table[i];
+                *ok = true;
+                break;
+            }
+        }
+    }
+    free(strings);
+    free(table);
+    return read_ok;
+}
+
 ElfProcessSectionResult elf_process_section(
     ELFFile* elf,
     const char* name,
     ElfProcessSection* process_section,
     void* context) {
     ElfProcessSectionResult result = ElfProcessSectionResultNotFound;
-    FuriString* section_name = furi_string_alloc();
     Elf32_Shdr section_header;
+
+    bool found = false;
+    if(elf_find_section_fast(elf, name, &section_header, &found)) {
+        if(!found) return ElfProcessSectionResultNotFound;
+        return process_section(
+                   elf->fd, section_header.sh_offset, section_header.sh_size, context) ?
+                   ElfProcessSectionResultSuccess :
+                   ElfProcessSectionResultCannotProcess;
+    }
+
+    FuriString* section_name = furi_string_alloc();
 
     // find section
     for(size_t section_idx = 1; section_idx < elf->sections_count; section_idx++) {
