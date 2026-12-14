@@ -1,4 +1,5 @@
 #include "../lfrfid_i.h"
+#include <lfrfid/protocols/protocol_nedap.h>
 
 void lfrfid_scene_save_data_on_enter(void* context) {
     LfRfid* app = context;
@@ -13,10 +14,20 @@ void lfrfid_scene_save_data_on_enter(void* context) {
         protocol_dict_get_data(app->dict, app->protocol_id, app->new_key_data, size);
     }
 
+    uint8_t* input_data = app->new_key_data;
+    if(app->protocol_id == LFRFIDProtocolNedap) {
+        size = protocol_nedap_get_frame_size(input_data);
+        if(size == 0) {
+            size = NEDAP_FRAME_BYTE_SIZE;
+            input_data[0] = size;
+        }
+        input_data += NEDAP_DATA_OFFSET;
+    }
+
     byte_input_set_header_text(byte_input, "Enter the data in hex");
 
     byte_input_set_result_callback(
-        byte_input, lfrfid_text_input_callback, NULL, app, app->new_key_data, size);
+        byte_input, lfrfid_text_input_callback, NULL, app, input_data, size);
 
     view_dispatcher_switch_to_view(app->view_dispatcher, LfRfidViewByteInput);
 }

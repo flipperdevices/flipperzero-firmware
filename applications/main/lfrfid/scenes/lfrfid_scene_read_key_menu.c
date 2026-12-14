@@ -5,6 +5,7 @@ typedef enum {
     SubmenuIndexSave,
     SubmenuIndexEmulate,
     SubmenuIndexWrite,
+    SubmenuIndexInfo,
 } SubmenuIndex;
 
 void lfrfid_scene_read_key_menu_submenu_callback(void* context, uint32_t index) {
@@ -23,6 +24,10 @@ void lfrfid_scene_read_key_menu_on_enter(void* context) {
         submenu, "Emulate", SubmenuIndexEmulate, lfrfid_scene_read_key_menu_submenu_callback, app);
     submenu_add_item(
         submenu, "Write", SubmenuIndexWrite, lfrfid_scene_read_key_menu_submenu_callback, app);
+    if(app->protocol_id == LFRFIDProtocolNedap) {
+        submenu_add_item(
+            submenu, "Info", SubmenuIndexInfo, lfrfid_scene_read_key_menu_submenu_callback, app);
+    }
 
     submenu_set_selected_item(
         submenu, scene_manager_get_scene_state(app->scene_manager, LfRfidSceneReadKeyMenu));
@@ -37,6 +42,9 @@ bool lfrfid_scene_read_key_menu_on_event(void* context, SceneManagerEvent event)
     if(event.type == SceneManagerEventTypeCustom) {
         if(event.event == SubmenuIndexWrite) {
             scene_manager_next_scene(app->scene_manager, LfRfidSceneWrite);
+            consumed = true;
+        } else if(event.event == SubmenuIndexInfo) {
+            scene_manager_next_scene(app->scene_manager, LfRfidSceneSavedInfo);
             consumed = true;
         } else if(event.event == SubmenuIndexSave) {
             furi_string_reset(app->file_name);

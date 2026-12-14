@@ -404,12 +404,12 @@ static void lfrfid_worker_emulate_dma_isr(bool half, void* context) {
 }
 
 static void lfrfid_worker_mode_emulate_process(LFRFIDWorker* worker) {
+    LFRFIDProtocol protocol = worker->protocol;
+    if(!protocol_dict_encoder_start(worker->protocols, protocol)) return;
+
     LFRFIDWorkerEmulateBuffer* buffer = malloc(sizeof(LFRFIDWorkerEmulateBuffer));
     FuriStreamBuffer* stream = furi_stream_buffer_alloc(sizeof(uint32_t), sizeof(uint32_t));
-    LFRFIDProtocol protocol = worker->protocol;
     PulseGlue* pulse_glue = pulse_glue_alloc();
-
-    protocol_dict_encoder_start(worker->protocols, protocol);
 
     for(size_t i = 0; i < LFRFID_WORKER_EMULATE_BUFFER_SIZE; i++) {
         bool pulse_pop = false;
