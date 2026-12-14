@@ -204,11 +204,6 @@ void furi_hal_rtc_deinit_early(void) {
 }
 
 void furi_hal_rtc_init(void) {
-    // LL_RTC_Init() enters init mode, which stops the calendar and restarts the current
-    // second, so running it on every boot loses up to 1 s per reboot. These settings live
-    // in the backup domain, survive resets and equal the hardware reset values: only
-    // reprogram them when they differ. (ISR.INITS can't tell: it reads 0 whenever the
-    // calendar year is 2000.)
     if(LL_RTC_GetHourFormat(RTC) != LL_RTC_HOURFORMAT_24HOUR ||
        LL_RTC_GetAsynchPrescaler(RTC) != 127 || LL_RTC_GetSynchPrescaler(RTC) != 255) {
         LL_RTC_InitTypeDef RTC_InitStruct;
