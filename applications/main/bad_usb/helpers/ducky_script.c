@@ -501,6 +501,10 @@ static int32_t bad_usb_worker(void* context) {
                 bad_usb->repeat_cnt = 0;
                 bad_usb->key_hold_nb = 0;
                 bad_usb->file_end = false;
+                if(bad_usb->has_saved_layout) {
+                    memcpy(bad_usb->layout, bad_usb->saved_layout, sizeof(bad_usb->layout));
+                    bad_usb->has_saved_layout = false;
+                }
                 storage_file_seek(script_file, 0, true);
                 worker_state = BadUsbStateRunning;
                 bad_usb->st.elapsed = 0;
@@ -526,6 +530,10 @@ static int32_t bad_usb_worker(void* context) {
                 bad_usb->defstringdelay = 0;
                 bad_usb->repeat_cnt = 0;
                 bad_usb->file_end = false;
+                if(bad_usb->has_saved_layout) {
+                    memcpy(bad_usb->layout, bad_usb->saved_layout, sizeof(bad_usb->layout));
+                    bad_usb->has_saved_layout = false;
+                }
                 storage_file_seek(script_file, 0, true);
                 // extra time for PC to recognize Flipper as keyboard
                 flags = furi_thread_flags_wait(
@@ -588,6 +596,10 @@ static int32_t bad_usb_worker(void* context) {
                     delay_val = 0;
                     worker_state = BadUsbStateIdle;
                     bad_usb->st.state = BadUsbStateDone;
+                    if(bad_usb->has_saved_layout) {
+                        memcpy(bad_usb->layout, bad_usb->saved_layout, sizeof(bad_usb->layout));
+                        bad_usb->has_saved_layout = false;
+                    }
                     bad_usb->hid->release_all(bad_usb->hid_inst);
                     bad_usb->st.elapsed += (furi_get_tick() - start);
                     continue;

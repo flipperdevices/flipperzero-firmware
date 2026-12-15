@@ -1,4 +1,5 @@
 #include <furi_hal.h>
+#include <storage/storage.h>
 #include <lib/toolbox/strint.h>
 #include "ducky_script.h"
 #include "ducky_script_i.h"
@@ -11,37 +12,102 @@ typedef struct {
     int32_t param;
 } DuckyCmd;
 
+static bool ducky_lang_name_valid(const char* s, size_t len) {
+    if(len == 0 || len > 32) return false;
+    for(size_t i = 0; i < len; i++) {
+        char c = s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if(!ok) return false;
+    }
+    return true;
+}
+
+static bool ducky_lang_match_alias(const char* code, size_t len, FuriString* out_name) {
+    char lower[16];
+    if(len == 0 || len >= sizeof(lower)) return false;
+    for(size_t i = 0; i < len; i++) {
+        char c = code[i];
+        lower[i] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+    }
+    lower[len] = '\0';
+    const char* target = NULL;
+    if(strcmp(lower, "us") == 0 || strcmp(lower, "en") == 0 || strcmp(lower, "en-us") == 0) {
+        target = "en-US";
+    } else if(strcmp(lower, "uk") == 0 || strcmp(lower, "gb") == 0 || strcmp(lower, "en-gb") == 0) {
+        target = "en-GB";
+    } else if(strcmp(lower, "de") == 0) {
+        target = "de-DE";
+    } else if(strcmp(lower, "fr") == 0) {
+        target = "fr-FR";
+    }
+    if(!target) return false;
+    furi_string_set(out_name, target);
+    return true;
+}
+
+static bool ducky_lang_try_open(Storage* storage, const char* name, File* file) {
+    UNUSED(storage);
+    FuriString* path = furi_string_alloc_printf(
+        BAD_USB_APP_PATH_LAYOUT_FOLDER "/%s.kl", name);
+    bool ok = false;
+    if(storage_file_open(file, furi_string_get_cstr(path), FSAM_READ, FSOM_OPEN_EXISTING)) {
+        if(storage_file_size(file) == sizeof(((BadUsbScript*)0)->layout)) {
+            ok = true;
+        } else {
+            storage_file_close(file);
+        }
+    }
+    furi_string_free(path);
+    return ok;
+}
+
 static int32_t ducky_fnc_lang(BadUsbScript* bad_usb, const char* line, int32_t param) {
     UNUSED(param);
-    const char* name = line + strlen("DUCKY_LANG");
-    while(*name == ''' ''' || *name == '''\t''') name++;
-    if(!name[0]) {
-        ducky_error(bad_usb, "No layout specified");
+    const char* raw = line + strlen("DUCKY_LANG");
+    while(*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') raw++;
+    size_t len = strlen(raw);
+    while(len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t' ||
+                       raw[len - 1] == '\r' || raw[len - 1] == '\n')) {
+        len--;
+    }
+    if(!ducky_lang_name_valid(raw, len)) {
+        ducky_error(bad_usb, "Invalid layout name");
         return SCRIPT_STATE_ERROR;
     }
-    FuriString* path = furi_string_alloc_printf(EXT_PATH("badusb/assets/layouts/%s.kl"), name);
-    bool loaded = false;
+    if(!bad_usb->has_saved_layout) {
+        memcpy(bad_usb->saved_layout, bad_usb->layout, sizeof(bad_usb->saved_layout));
+        bad_usb->has_saved_layout = true;
+    }
+    char clean[33];
+    memcpy(clean, raw, len);
+    clean[len] = '\0';
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
-    if(storage_file_open(file, furi_string_get_cstr(path), FSAM_READ, FSOM_OPEN_EXISTING)) {
+    bool loaded = ducky_lang_try_open(storage, clean, file);
+    if(!loaded) {
+        FuriString* alias = furi_string_alloc();
+        if(ducky_lang_match_alias(clean, len, alias)) {
+            loaded = ducky_lang_try_open(storage, furi_string_get_cstr(alias), file);
+        }
+        furi_string_free(alias);
+    }
+    if(loaded) {
         uint16_t buf[128];
-        if(storage_file_read(file, buf, sizeof(buf)) == sizeof(buf)) {
+        loaded = (storage_file_read(file, buf, sizeof(buf)) == sizeof(buf));
+        if(loaded) {
             memcpy(bad_usb->layout, buf, sizeof(buf));
-            loaded = true;
         }
         storage_file_close(file);
     }
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
-    furi_string_free(path);
     if(!loaded) {
-        ducky_error(bad_usb, "Invalid layout %s", name);
+        ducky_error(bad_usb, "Invalid layout %s", clean);
         return SCRIPT_STATE_ERROR;
     }
     return 0;
 }
-
-static int32_t ducky_fnc_delay(BadUsbScript* bad_usb, const char* line, int32_t param) {
     UNUSED(param);
 
     line = &line[ducky_get_command_len(line) + 1];
