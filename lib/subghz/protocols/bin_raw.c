@@ -254,6 +254,7 @@ SubGhzProtocolStatus
         uint16_t byte_bias = 0;
         uint16_t byte_count = 0;
         memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
+        res = SubGhzProtocolStatusOk;
         while(flipper_format_read_uint32(flipper_format, "Bit_RAW", (uint32_t*)&temp_data, 1)) {
             if(ind >= BIN_RAW_MAX_MARKUP_COUNT) {
                 FURI_LOG_E(TAG, "Markup overflow");
@@ -283,6 +284,8 @@ SubGhzProtocolStatus
             }
             ind++;
         }
+        // The breaks above only leave the loop: fail the load, do not keep a part of the signal
+        if(res != SubGhzProtocolStatusOk) break;
 
 #ifdef BIN_RAW_DEBUG
         uint16_t i = 0;
@@ -1036,6 +1039,7 @@ SubGhzProtocolStatus subghz_protocol_decoder_bin_raw_serialize(
             break;
         }
 
+        res = SubGhzProtocolStatusOk;
         uint16_t i = 0;
         while((i < BIN_RAW_MAX_MARKUP_COUNT) && (instance->data_markup[i].bit_count != 0)) {
             temp = instance->data_markup[i].bit_count;
@@ -1055,8 +1059,8 @@ SubGhzProtocolStatus subghz_protocol_decoder_bin_raw_serialize(
             }
             i++;
         }
-
-        res = SubGhzProtocolStatusOk;
+        // The breaks above only leave the loop: report the failed write
+        if(res != SubGhzProtocolStatusOk) break;
     } while(false);
     furi_string_free(temp_str);
     return res;
@@ -1095,6 +1099,7 @@ SubGhzProtocolStatus
         uint16_t byte_bias = 0;
         uint16_t byte_count = 0;
         memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
+        res = SubGhzProtocolStatusOk;
         while(flipper_format_read_uint32(flipper_format, "Bit_RAW", (uint32_t*)&temp_data, 1)) {
             if(ind >= BIN_RAW_MAX_MARKUP_COUNT) {
                 FURI_LOG_E(TAG, "Markup overflow");
@@ -1124,6 +1129,8 @@ SubGhzProtocolStatus
             }
             ind++;
         }
+        // The breaks above only leave the loop: fail the load, do not keep a part of the signal
+        if(res != SubGhzProtocolStatusOk) break;
 
         res = SubGhzProtocolStatusOk;
     } while(0);
