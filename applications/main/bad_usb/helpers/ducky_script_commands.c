@@ -35,11 +35,15 @@ static bool ducky_lang_match_alias(const char* code, size_t len, FuriString* out
     if(strcmp(lower, "us") == 0 || strcmp(lower, "en") == 0 || strcmp(lower, "en-us") == 0) {
         target = "en-US";
     } else if(strcmp(lower, "uk") == 0 || strcmp(lower, "gb") == 0 || strcmp(lower, "en-gb") == 0) {
-        target = "en-GB";
+        target = "en-UK";
     } else if(strcmp(lower, "de") == 0) {
         target = "de-DE";
     } else if(strcmp(lower, "fr") == 0) {
         target = "fr-FR";
+    } else if(strcmp(lower, "es") == 0) {
+        target = "es-ES";
+    } else if(strcmp(lower, "it") == 0) {
+        target = "it-IT";
     }
     if(!target) return false;
     furi_string_set(out_name, target);
