@@ -37,6 +37,7 @@ typedef struct {
     BrowserItemType type;
     uint8_t* custom_icon_data;
     FuriString* display_name;
+    bool meta_pending; // name and icon still to be read by the item callback
 } BrowserItem_t;
 
 static void BrowserItem_t_init(BrowserItem_t* obj) {
@@ -44,10 +45,12 @@ static void BrowserItem_t_init(BrowserItem_t* obj) {
     obj->path = furi_string_alloc();
     obj->display_name = furi_string_alloc();
     obj->custom_icon_data = NULL;
+    obj->meta_pending = false;
 }
 
 static void BrowserItem_t_init_set(BrowserItem_t* obj, const BrowserItem_t* src) {
     obj->type = src->type;
+    obj->meta_pending = src->meta_pending;
     obj->path = furi_string_alloc_set(src->path);
     obj->display_name = furi_string_alloc_set(src->display_name);
     if(src->custom_icon_data) {
@@ -60,6 +63,7 @@ static void BrowserItem_t_init_set(BrowserItem_t* obj, const BrowserItem_t* src)
 
 static void BrowserItem_t_set(BrowserItem_t* obj, const BrowserItem_t* src) {
     obj->type = src->type;
+    obj->meta_pending = src->meta_pending;
     furi_string_set(obj->path, src->path);
     furi_string_set(obj->display_name, src->display_name);
     if(obj->custom_icon_data) {
@@ -401,6 +405,85 @@ static void browser_list_load_cb(void* context, uint32_t list_load_offset) {
     BrowserItem_t_clear(&back_item);
 }
 
+/* Second phase of loading a list that has an item callback: read names and
+ * icons while the list is already shown and usable. Runs on the worker thread
+ * right after a chunk is listed and picks the pending item nearest the cursor
+ * each time, so what is on screen fills in first. Any new request to the
+ * worker (loading another chunk, changing folder, closing) arrives as a thread
+ * flag and stops it; the next chunk starts it again. */
+static void browser_fill_meta(FileBrowser* browser) {
+    FuriString* path = furi_string_alloc();
+    FuriString* display_name = furi_string_alloc();
+    uint8_t* icon = malloc(CUSTOM_ICON_MAX_SIZE);
+
+    while(furi_thread_flags_get() == 0) {
+        bool found = false;
+        with_view_model(
+            browser->view,
+            FileBrowserModel * model,
+            {
+                int32_t best = -1;
+                int32_t best_dist = INT32_MAX;
+                int32_t cursor = model->item_idx - model->array_offset;
+                for(size_t i = 0; i < items_array_size(model->items); i++) {
+                    BrowserItem_t* item = items_array_get(model->items, i);
+                    if(!item->meta_pending) continue;
+                    int32_t dist = abs((int32_t)i - cursor);
+                    if(dist < best_dist) {
+                        best_dist = dist;
+                        best = i;
+                    }
+                }
+                if(best >= 0) {
+                    furi_string_set(path, items_array_get(model->items, best)->path);
+                    found = true;
+                }
+            },
+            false);
+        if(!found) break;
+
+        // the slow part, without holding the model
+        furi_string_reset(display_name);
+        memset(icon, 0, CUSTOM_ICON_MAX_SIZE);
+        uint8_t* icon_ptr = icon;
+        bool has_icon =
+            browser->item_callback(path, browser->item_context, &icon_ptr, display_name);
+        if(has_icon) { // an item without an icon keeps the default one
+            has_icon = false;
+            for(size_t i = 0; i < CUSTOM_ICON_MAX_SIZE; i++) {
+                if(icon[i]) {
+                    has_icon = true;
+                    break;
+                }
+            }
+        }
+
+        with_view_model(
+            browser->view,
+            FileBrowserModel * model,
+            {
+                for(size_t i = 0; i < items_array_size(model->items); i++) {
+                    BrowserItem_t* item = items_array_get(model->items, i);
+                    if(!item->meta_pending || furi_string_cmp(item->path, path) != 0) continue;
+                    item->meta_pending = false;
+                    if(!furi_string_empty(display_name)) {
+                        furi_string_set(item->display_name, display_name);
+                    }
+                    if(has_icon) {
+                        item->custom_icon_data = malloc(CUSTOM_ICON_MAX_SIZE);
+                        memcpy(item->custom_icon_data, icon, CUSTOM_ICON_MAX_SIZE);
+                    }
+                    break;
+                }
+            },
+            true);
+    }
+
+    free(icon);
+    furi_string_free(display_name);
+    furi_string_free(path);
+}
+
 static void
     browser_list_item_cb(void* context, FuriString* item_path, bool is_folder, bool is_last) {
     furi_check(context);
@@ -408,6 +491,7 @@ static void
 
     BrowserItem_t item;
     item.custom_icon_data = NULL;
+    item.meta_pending = false;
 
     if(!is_last) {
         item.path = furi_string_alloc_set(item_path);
@@ -416,17 +500,10 @@ static void
             item.type = BrowserItemTypeFolder;
         } else {
             item.type = BrowserItemTypeFile;
-            if(browser->item_callback) {
-                item.custom_icon_data = malloc(CUSTOM_ICON_MAX_SIZE);
-                if(!browser->item_callback(
-                       item_path,
-                       browser->item_context,
-                       &item.custom_icon_data,
-                       item.display_name)) {
-                    free(item.custom_icon_data);
-                    item.custom_icon_data = NULL;
-                }
-            }
+            // Reading a name and icon (for apps: the manifest inside the .fap) is
+            // slow, so it is not done while listing. The list shows file names at
+            // once, then browser_fill_meta() reads the rest, nearest the cursor first.
+            item.meta_pending = (browser->item_callback != NULL);
         }
 
         if(furi_string_empty(item.display_name)) {
@@ -436,9 +513,9 @@ static void
                 (browser->hide_ext) && (item.type == BrowserItemTypeFile));
         }
 
-        // We shouldn't update screen on each item if custom callback is not set
-        // Otherwise it will cause screen flickering
-        bool instant_update = (browser->item_callback != NULL);
+        // Listing is quick now, so the screen is updated once at the end of the
+        // chunk instead of on each item, which would flicker
+        bool instant_update = false;
         with_view_model(
             browser->view,
             FileBrowserModel * model,
@@ -451,6 +528,7 @@ static void
             free(item.custom_icon_data);
         }
     } else {
+        bool load_again = false;
         with_view_model(
             browser->view,
             FileBrowserModel * model,
@@ -458,12 +536,14 @@ static void
                 model->list_loading = false;
                 if(browser_is_list_load_required(model)) {
                     model->list_loading = true;
+                    load_again = true;
                     int32_t load_offset = CLAMP(
                         model->item_idx - ITEM_LIST_LEN_MAX / 2, (int32_t)model->item_cnt, 0);
                     file_browser_worker_load(browser->worker, load_offset, ITEM_LIST_LEN_MAX);
                 }
             },
             true);
+        if(!load_again && browser->item_callback) browser_fill_meta(browser);
     }
 }
 
@@ -512,6 +592,7 @@ static void browser_draw_list(Canvas* canvas, FileBrowserModel* model) {
 
         BrowserItemType item_type = BrowserItemTypeLoading;
         uint8_t* custom_icon_data = NULL;
+        bool icon_pending = false; // its real icon is still loading: draw none yet
 
         if(browser_is_item_in_array(model, idx)) {
             BrowserItem_t* item = items_array_get(
@@ -520,6 +601,7 @@ static void browser_draw_list(Canvas* canvas, FileBrowserModel* model) {
             furi_string_set(filename, item->display_name);
             if(item_type == BrowserItemTypeFile) {
                 custom_icon_data = item->custom_icon_data;
+                icon_pending = item->meta_pending;
             }
         } else {
             furi_string_set(filename, "---");
@@ -542,7 +624,9 @@ static void browser_draw_list(Canvas* canvas, FileBrowserModel* model) {
             scroll_counter = 0;
         }
 
-        if(custom_icon_data) { //-V547
+        if(icon_pending) {
+            // nothing: a placeholder that changes a moment later only distracts
+        } else if(custom_icon_data) { //-V547
             // Currently only 10*10 icons are supported
             canvas_draw_bitmap(
                 canvas, 2, Y_OFFSET + 1 + i * FRAME_HEIGHT, 10, 10, custom_icon_data);
