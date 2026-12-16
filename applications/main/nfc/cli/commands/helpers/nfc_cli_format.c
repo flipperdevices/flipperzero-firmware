@@ -15,6 +15,7 @@ static const char* protocol_names[NfcProtocolNum] = {
     [NfcProtocolSt25tb] = "St25tb",
     [NfcProtocolNtag4xx] = "Ntag4xx",
     [NfcProtocolType4Tag] = "Type 4 Tag",
+    [NfcProtocolLegicPrime] = "LEGIC Prime",
 };
 
 const char* nfc_cli_get_protocol_name(NfcProtocol protocol) {
@@ -33,6 +34,33 @@ static const char* mf_ultralight_error_names[] = {
 const char* nfc_cli_mf_ultralight_get_error(MfUltralightError error) {
     furi_assert(error < COUNT_OF(mf_ultralight_error_names));
     return mf_ultralight_error_names[error];
+}
+
+const char* nfc_cli_legic_prime_get_error(LegicPrimeError error) {
+    switch(error) {
+    case LegicPrimeErrorNone:
+        return "none";
+    case LegicPrimeErrorNotPresent:
+        return "card not present";
+    case LegicPrimeErrorWrongCrc:
+        return "replies kept failing their CRC check";
+    case LegicPrimeErrorTimeout:
+        return "timeout";
+    case LegicPrimeErrorCommunication:
+        return "communication error";
+    case LegicPrimeErrorUnknownType:
+        return "unknown card type";
+    case LegicPrimeErrorNoAck:
+        return "write not acknowledged";
+    case LegicPrimeErrorReadOnly:
+        return "address out of range (bytes 0-4 are read-only, or past the end of the card)";
+    case LegicPrimeErrorWrongCard:
+        return "a card with another UID answered";
+    case LegicPrimeErrorUidUnconfirmed:
+        return "could not read the card UID reliably";
+    default:
+        return "unknown error";
+    }
 }
 
 void nfc_cli_format_array(
