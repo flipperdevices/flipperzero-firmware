@@ -3,6 +3,7 @@
 #include <lib/toolbox/strint.h>
 #include "ducky_script.h"
 #include "ducky_script_i.h"
+#include "../bad_usb_app_i.h"
 
 typedef int32_t (*DuckyCmdCallback)(BadUsbScript* bad_usb, const char* line, int32_t param);
 
@@ -16,8 +17,8 @@ static bool ducky_lang_name_valid(const char* s, size_t len) {
     if(len == 0 || len > 32) return false;
     for(size_t i = 0; i < len; i++) {
         char c = s[i];
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') || c == '_' || c == '-';
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '_' || c == '-';
         if(!ok) return false;
     }
     return true;
@@ -52,8 +53,7 @@ static bool ducky_lang_match_alias(const char* code, size_t len, FuriString* out
 
 static bool ducky_lang_try_open(Storage* storage, const char* name, File* file) {
     UNUSED(storage);
-    FuriString* path = furi_string_alloc_printf(
-        BAD_USB_APP_PATH_LAYOUT_FOLDER "/%s.kl", name);
+    FuriString* path = furi_string_alloc_printf(BAD_USB_APP_PATH_LAYOUT_FOLDER "/%s.kl", name);
     bool ok = false;
     if(storage_file_open(file, furi_string_get_cstr(path), FSAM_READ, FSOM_OPEN_EXISTING)) {
         if(storage_file_size(file) == sizeof(((BadUsbScript*)0)->layout)) {
@@ -69,10 +69,11 @@ static bool ducky_lang_try_open(Storage* storage, const char* name, File* file) 
 static int32_t ducky_fnc_lang(BadUsbScript* bad_usb, const char* line, int32_t param) {
     UNUSED(param);
     const char* raw = line + strlen("DUCKY_LANG");
-    while(*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') raw++;
+    while(*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n')
+        raw++;
     size_t len = strlen(raw);
-    while(len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t' ||
-                       raw[len - 1] == '\r' || raw[len - 1] == '\n')) {
+    while(len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t' || raw[len - 1] == '\r' ||
+                      raw[len - 1] == '\n')) {
         len--;
     }
     if(!ducky_lang_name_valid(raw, len)) {
@@ -112,6 +113,8 @@ static int32_t ducky_fnc_lang(BadUsbScript* bad_usb, const char* line, int32_t p
     }
     return 0;
 }
+
+static int32_t ducky_fnc_delay(BadUsbScript* bad_usb, const char* line, int32_t param) {
     UNUSED(param);
 
     line = &line[ducky_get_command_len(line) + 1];
