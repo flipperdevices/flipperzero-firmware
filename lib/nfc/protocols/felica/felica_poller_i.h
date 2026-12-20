@@ -7,7 +7,8 @@
 extern "C" {
 #endif
 
-#define FELICA_POLLER_MAX_BUFFER_SIZE (256U)
+// A full frame (LEN is one byte, so 255 bytes) and its CRC
+#define FELICA_POLLER_MAX_BUFFER_SIZE (255U + 2U)
 
 #define FELICA_POLLER_POLLING_FWT (200000U)
 

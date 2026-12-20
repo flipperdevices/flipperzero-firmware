@@ -8,7 +8,9 @@
 
 #define TAG "Nfc"
 
-#define NFC_MAX_BUFFER_SIZE (256)
+/* The longest frame is a FeliCa one: LEN counts itself and is one byte, so 255 bytes,
+ * followed by the two CRC bytes the ST25R3916 hands over and takes with the data. */
+#define NFC_MAX_BUFFER_SIZE (255 + 2)
 
 #define NFC_FELICA_LISTENER_RESPONSE_TIME_A_FC (512 * 64)
 #define NFC_FELICA_LISTENER_RESPONSE_TIME_B_FC (256 * 64)

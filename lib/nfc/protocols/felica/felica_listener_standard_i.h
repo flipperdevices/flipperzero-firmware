@@ -9,7 +9,10 @@
 
 #include "felica_listener_i.h"
 
-#define FELICA_LISTENER_MAX_BUFFER_SIZE     (256)
+/* A full frame and its CRC: LEN counts itself and is one byte, so a frame is at most 255
+ * bytes, which a Read v2 of 15 Blocks reaches exactly. */
+#define FELICA_LISTENER_FRAME_SIZE_MAX      (UINT8_MAX)
+#define FELICA_LISTENER_MAX_BUFFER_SIZE     (FELICA_LISTENER_FRAME_SIZE_MAX + 2)
 #define FELICA_LISTENER_RESPONSE_CODE_READ  (0x07)
 #define FELICA_LISTENER_RESPONSE_CODE_WRITE (0x09)
 

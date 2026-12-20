@@ -12,7 +12,6 @@
 #define FELICA_STD_SF2_SERVICE_COUNT   (0xA1U)
 #define FELICA_STD_SF2_BLOCK_COUNT     (0xA2U)
 #define FELICA_STD_SF2_SERVICE_ORDER   (0xA3U)
-#define FELICA_STD_SF2_SERVICE_TYPE    (0xA4U)
 #define FELICA_STD_SF2_ACCESS_DENIED   (0xA5U)
 #define FELICA_STD_SF2_NO_SERVICE      (0xA6U)
 #define FELICA_STD_SF2_ACCESS_MODE     (0xA7U)
@@ -329,9 +328,9 @@ typedef struct {
 } FelicaStdElement;
 
 // Validates one Block List Element and returns Status Flag 2 (0 when it passes). The order
-// is felica-rs validate_block_element (U-MAN §4.4.5/§4.4.6); first failure wins:
-// A3 order, A7 access mode, A4 not a Service, A6 unknown Service, A5 access refused, A8
-// Block Number. For a Read, `found` receives the Block to return.
+// is the one two real cards use; first failure wins: A3 order, A7 access mode, A5 a plain
+// command naming a code that needs authentication, A6 not a Service of the card, A5 access
+// refused, A8 Block Number. For a Read, `found` receives the Block to return.
 static uint8_t felica_std_check_element(
     const FelicaSystem* system,
     const uint16_t* service_codes,
@@ -370,20 +369,28 @@ static uint8_t felica_std_check_element(
         return FELICA_STD_SF2_ACCESS_MODE;
     }
 
-    // An area code, the system node FFFF or an undefined attribute is no Service.
+    // JIS §10.5.1/§10.6: Read and Write Without Encryption only reach Services whose
+    // attribute says no authentication is required. The card judges that by the named
+    // code alone, before it looks the code up: a real RC-S104 transit card and a real AES
+    // card (IC code 44) both answer A5 to any code with bit 0 clear, be it a keyed
+    // Service, an Area (0000), an undefined attribute (1018, 1234) or a Service the card
+    // does not have (1208).
     const uint16_t code = service_codes[element->service_index];
+    if((access == FelicaStdAccessPlain) &&
+       felica_service_attr_needs_auth((uint8_t)(code & 0x3FU))) {
+        return FELICA_STD_SF2_ACCESS_DENIED;
+    }
+
+    // An area code, the system node FFFF or an undefined attribute is no Service, and is
+    // answered like a Service the card does not have: both real cards report A6 for FFFF,
+    // 0001, 1019 and 103F, and the AES card for an Area or FFFF named through the
+    // Authentication1 v2 Node Code List. Neither ever answers A4 here.
     const FelicaStdKind kind = felica_std_kind(code);
-    if(kind == FelicaStdKindNone) return FELICA_STD_SF2_SERVICE_TYPE;
+    if(kind == FelicaStdKindNone) return FELICA_STD_SF2_NO_SERVICE;
 
     const FelicaService* service = felica_std_find_service(system, code);
     if(!service) return FELICA_STD_SF2_NO_SERVICE;
     const uint8_t attr = service->attr;
-
-    // JIS §10.5.1/§10.6: Read and Write Without Encryption only reach Services whose
-    // attribute says no authentication is required.
-    if((access == FelicaStdAccessPlain) && felica_service_attr_needs_auth(attr)) {
-        return FELICA_STD_SF2_ACCESS_DENIED;
-    }
 
     if(write) {
         // JIS §9.5.2-§9.5.4.5: a read-only Service is never written.
@@ -401,8 +408,10 @@ static uint8_t felica_std_check_element(
     if(found && !*found) return FELICA_STD_SF2_BLOCK_NUMBER;
 
     // JIS §9.5.3: a cyclic Write always names Block 0; the card picks the physical Block.
+    // Any other Block Number is an illegal one, even one the Service holds: a real AES
+    // card (IC code 44) answers A8 to a Write v2 of Block 1 of a four-Block cyclic Service.
     if(write && (kind == FelicaStdKindCyclic) && (element->block_number != 0)) {
-        return FELICA_STD_SF2_ACCESS_DENIED;
+        return FELICA_STD_SF2_BLOCK_NUMBER;
     }
 
     out->code = code;

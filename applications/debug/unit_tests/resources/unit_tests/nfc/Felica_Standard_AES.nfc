@@ -16,23 +16,23 @@ Specification version: 00 00 85 05 00 85 00 00 00 85 00 85 00 85
 System found: 1
 
 
-System 00: 0018 | Key version FFFF | System key: 00 00 00 00 00 00 00 00 | IDi: 00 01 02 03 04 05 06 07 | PMi: 08 09 0A 0B 0C 0D 0E 0F | Encryption ID: 41 | AES key version F012 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 | AES individual key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 | System status: 00 02 FF 00 |
+System 00: 0018 | Key version FFFF | System key: 00 00 00 00 00 00 00 00 | IDi: 00 01 02 03 04 05 06 07 | PMi: 08 09 0A 0B 0C 0D 0E 0F | Encryption ID: 41 | AES key version F012 | AES key: 00 12 34 56 78 9A BC 78 00 12 34 56 78 9A BC 78 | AES individual key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 | System status: 00 02 FF 00 |
 
 Area found: 3
-Area 000: | Code 0000 | End FFFE | Services #000-#018 | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version F123 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Area 000: | Code 0000 | End FFFE | Services #000-#018 | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version F123 | AES key: 01 23 45 67 89 AB CD EF 01 23 45 67 89 AB CD EF |
 Area 001: | Code 2000 | End 2FFF | Services #019-#000 | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 5432 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
 Area 002: | Code 2001 | End 2FFF | Services #019-#01C | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 6543 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
 
 Service found: 29
 Service 000: | Code 1008 | Attrib. 08 | Private | Random | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version F001 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
 Service 001: | Code 1009 | Attrib. 09 | Public  | Random | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
-Service 002: | Code 100A | Attrib. 0A | Private | Random | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0FFE | AES key: 10 0A 10 0A 10 0A 10 0A 10 0A 10 0A 10 0A 10 0A |
+Service 002: | Code 100A | Attrib. 0A | Private | Random | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0FFE | AES key: FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF |
 Service 003: | Code 100B | Attrib. 0B | Public  | Random | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
 Service 004: | Code 100C | Attrib. 0C | Private | Cyclic | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 100D | AES key: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C |
 Service 005: | Code 100D | Attrib. 0D | Public  | Cyclic | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
-Service 006: | Code 100E | Attrib. 0E | Private | Cyclic | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 00FF | AES key: 10 0E 10 0E 10 0E 10 0E 10 0E 10 0E 10 0E 10 0E |
+Service 006: | Code 100E | Attrib. 0E | Private | Cyclic | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 00FF | AES key: 00 00 00 00 12 34 56 78 00 00 00 00 12 34 56 78 |
 Service 007: | Code 100F | Attrib. 0F | Public  | Cyclic | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
-Service 008: | Code 1010 | Attrib. 10 | Private | Purse  | Direct     | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version FF00 | AES key: 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 |
+Service 008: | Code 1010 | Attrib. 10 | Private | Purse  | Direct     | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version FF00 | AES key: 12 34 56 78 00 00 00 00 12 34 56 78 00 00 00 00 |
 Service 009: | Code 1011 | Attrib. 11 | Public  | Purse  | Direct     | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
 Service 00A: | Code 1012 | Attrib. 12 | Private | Purse  | Cashback   | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1013 | AES key: 10 12 10 12 10 12 10 12 10 12 10 12 10 12 10 12 |
 Service 00B: | Code 1013 | Attrib. 13 | Public  | Purse  | Cashback   | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |

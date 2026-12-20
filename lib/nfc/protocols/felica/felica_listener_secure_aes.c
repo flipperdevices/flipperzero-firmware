@@ -13,8 +13,9 @@
  * byte order of what the manual gives as formulas. Everything the manual leaves open -
  * which Node Code Lists are accepted, the transaction number, what is answered in which
  * mode, the error status flags - was read off a real AES card (IC code 44, Encryption
- * Identifier 41) and is marked "real card" below. Write v2 was not exercised on that
- * card; it follows the DES Write, whose Block access rules it shares. */
+ * Identifier 41) and is marked "real card" below. Write v2 shares its Block access
+ * rules with the DES Write and was compared with that card command by command, random,
+ * cyclic and purse Services and the error status flags included. */
 
 // ---------------------------------------------------------------------------
 // Frame layout constants
@@ -38,12 +39,12 @@
 /* Node code of the System itself. */
 #define FELICA_AES_SYSTEM_NODE_CODE (0xFFFFU)
 
-/* Largest Block counts of Read v2 and Write v2; a count above them gets FF/A2.
- *   Read v2 response = 2 + TN(2) + SF1 SF2 n (3) + 16N + MAC(8): N = 14 -> 239 bytes.
+/* Largest Block counts of Read v2 and Write v2; a count above them gets FF/A2. Both are
+ * what a 255-byte frame holds:
+ *   Read v2 response = 2 + TN(2) + SF1 SF2 n (3) + 16N + MAC(8): N = 15 -> 255 bytes.
  *   Write v2 request = 2 + TN(2) + n (1) + 2N + 16N + MAC(8):    N = 13 -> 247 bytes.
- * A real card (IC code 44) reads 15 Blocks, a 255-byte response. That frame plus its CRC
- * is one byte more than the 256-byte NFC buffers hold, so the limit here is 14. */
-#define FELICA_AES_READ_BLOCK_MAX  (14U)
+ * A real card (IC code 44) reads 15 Blocks in one command as well. */
+#define FELICA_AES_READ_BLOCK_MAX  (15U)
 #define FELICA_AES_WRITE_BLOCK_MAX (13U)
 
 #define FELICA_AES_READ_RESPONSE_PAYLOAD_MAX \
@@ -51,9 +52,9 @@
 #define FELICA_AES_WRITE_RESPONSE_PAYLOAD_SIZE (2U)
 
 _Static_assert(
-    FELICA_AES_SECURE_OVERHEAD + FELICA_AES_READ_RESPONSE_PAYLOAD_MAX + 2U <=
-        FELICA_LISTENER_MAX_BUFFER_SIZE,
-    "Read v2 response and its CRC must fit the transmit buffer");
+    FELICA_AES_SECURE_OVERHEAD + FELICA_AES_READ_RESPONSE_PAYLOAD_MAX <=
+        FELICA_LISTENER_FRAME_SIZE_MAX,
+    "Read v2 response must fit the LEN byte");
 _Static_assert(
     FELICA_AES_WRITE_BLOCK_MAX <= FELICA_STANDARD_WRITE_BLOCK_MAX,
     "felica_std_write_blocks must accept every Write v2 Block count");

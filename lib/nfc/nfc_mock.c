@@ -9,7 +9,8 @@
 
 #include <furi/furi.h>
 
-#define NFC_MAX_BUFFER_SIZE (256)
+// As in nfc.c: a full 255-byte FeliCa frame and its CRC
+#define NFC_MAX_BUFFER_SIZE (255 + 2)
 
 typedef enum {
     NfcTransportLogLevelWarning,
