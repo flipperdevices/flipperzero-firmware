@@ -41,8 +41,8 @@ typedef struct {
 /********************************************* Caches *********************************************/
 /**************************************************************************************************/
 
-static bool address_cache_get(AddressCache_t cache, int symEntry, Elf32_Addr* symAddr) {
-    Elf32_Addr* addr = AddressCache_get(cache, symEntry);
+static bool address_cache_get(AddressCache_t cache, uint32_t key, Elf32_Addr* symAddr) {
+    Elf32_Addr* addr = AddressCache_get(cache, key);
     if(addr) {
         *symAddr = *addr;
         return true;
@@ -51,8 +51,8 @@ static bool address_cache_get(AddressCache_t cache, int symEntry, Elf32_Addr* sy
     }
 }
 
-static void address_cache_put(AddressCache_t cache, int symEntry, Elf32_Addr symAddr) {
-    AddressCache_set_at(cache, symEntry, symAddr);
+static void address_cache_put(AddressCache_t cache, uint32_t key, Elf32_Addr symAddr) {
+    AddressCache_set_at(cache, key, symAddr);
 }
 
 /**************************************************************************************************/
