@@ -11,6 +11,9 @@
  * logging calls below only format the entry and push it into a stream buffer;
  * a dedicated writer thread drains that buffer into the file. If the buffer is
  * full the entry is dropped (and counted) instead of blocking the caller.
+ *
+ * The trace contains session nonces and decrypted payloads, so a session is only
+ * recorded while the device's Debug setting (Settings > System > Debug) is on.
  */
 #pragma once
 

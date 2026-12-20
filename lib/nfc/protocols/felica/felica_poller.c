@@ -83,6 +83,140 @@ NfcCommand felica_poller_state_handler_idle(FelicaPoller* instance) {
     return NfcCommandContinue;
 }
 
+// Asks the card for its communication performance (Polling Request Code 02) so an
+// emulation can answer the same Polling the way this card does. Cards differ: the value
+// depends on the supported bit rates, and a card that does not know the Request Code
+// answers without Request Data. The Polling leaves the card where the activation put it,
+// on System 0 in Mode 0.
+static void felica_poller_read_comm_performance(FelicaPoller* instance) {
+    FelicaPollingData* comm_performance = &instance->data->comm_performance;
+    memset(comm_performance, 0, sizeof(*comm_performance));
+
+    const FelicaPollerPollingCommand polling_cmd = {
+        .system_code = FELICA_SYSTEM_CODE_CODE,
+        .request_code = FELICA_POLLING_REQUEST_CODE_COMM_PERFORMANCE,
+        .time_slot = FELICA_TIME_SLOT_1,
+    };
+    FelicaPollerPollingResponse polling_resp = {};
+    const FelicaError error = felica_poller_polling(instance, &polling_cmd, &polling_resp);
+    if(error != FelicaErrorNone) {
+        // Not answered at all: nothing is known, and the listener uses its default.
+        FURI_LOG_W(TAG, "Polling for communication performance failed: %d", error);
+        return;
+    }
+
+    if(polling_resp.has_request_data) {
+        comm_performance->state = FelicaPollingDataPresent;
+        memcpy(comm_performance->data, polling_resp.request_data, sizeof(comm_performance->data));
+    } else {
+        comm_performance->state = FelicaPollingDataAbsent;
+    }
+    FURI_LOG_D(
+        TAG,
+        "Communication performance: state %u, %02X %02X",
+        comm_performance->state,
+        comm_performance->data[0],
+        comm_performance->data[1]);
+}
+
+// Request Specification Version (3C), answered by the card generations that also know the
+// AES commands. An older card stays silent, which costs one response timeout and is
+// recorded as Absent, so the per-System AES queries are then skipped altogether. Sent
+// right after activation, on System 0 in Mode 0.
+static void felica_poller_read_spec_version(FelicaPoller* instance) {
+    const FelicaError error = felica_poller_read_card_record(
+        instance, FELICA_CMD_REQUEST_SPEC_VERSION, &instance->data->spec_version);
+    FURI_LOG_D(
+        TAG,
+        "Specification version: error %d, state %u, %u bytes",
+        error,
+        instance->data->spec_version.state,
+        instance->data->spec_version.length);
+}
+
+// AES side of the System being traversed: Request Service v2 (32) for the System node
+// and every Area and Service, then Get System Status (38). A System that does not
+// answer Request Service v2 has no AES and keeps the key versions the legacy Request
+// Service returned.
+//
+// On an AES System the DES key version of each node is what Request Service v2 says,
+// not what the legacy command returned: a real AES card (IC code 44, Encryption
+// Identifier 41) with no DES key at all answers the legacy Request Service with its AES
+// key versions.
+static void felica_poller_read_system_aes(
+    FelicaPoller* instance,
+    FelicaSystem* system,
+    const uint16_t* codes,
+    uint32_t area_count,
+    uint32_t total) {
+    memset(&system->aes, 0, sizeof(system->aes));
+    system->aes.key_version = FELICA_KEY_VERSION_UNKNOWN;
+    memset(&system->status, 0, sizeof(system->status));
+    for(uint32_t i = 0; i < simple_array_get_count(system->areas); i++) {
+        ((FelicaArea*)simple_array_get(system->areas, i))->aes_key_version =
+            FELICA_KEY_VERSION_UNKNOWN;
+    }
+    for(uint32_t i = 0; i < simple_array_get_count(system->services); i++) {
+        ((FelicaService*)simple_array_get(system->services, i))->aes_key_version =
+            FELICA_KEY_VERSION_UNKNOWN;
+    }
+
+    system->aes.state = FelicaPollingDataAbsent;
+    system->status.state = FelicaPollingDataAbsent;
+    if(instance->data->spec_version.state != FelicaPollingDataPresent) return;
+
+    // The System node first: it tells whether the System knows the command at all.
+    const uint16_t system_node = FELICA_SYSTEM_CODE_CODE;
+    uint8_t encryption_id = 0;
+    uint16_t aes_version = FELICA_KEY_VERSION_UNKNOWN;
+    uint16_t des_version = FELICA_KEY_VERSION_UNKNOWN;
+    FelicaError error = felica_poller_request_service_v2(
+        instance, &system_node, 1, &encryption_id, &aes_version, &des_version);
+    if(error != FelicaErrorNone) {
+        FURI_LOG_D(TAG, "Request Service v2 not available: %d", error);
+        return;
+    }
+    system->aes.state = FelicaPollingDataPresent;
+    system->aes.encryption_id = encryption_id;
+    system->aes.key_version = aes_version;
+    system->key_version = des_version;
+
+    uint16_t aes_versions[FELICA_REQUEST_SERVICE_MAX_NODES];
+    uint16_t des_versions[FELICA_REQUEST_SERVICE_MAX_NODES];
+    for(uint32_t offset = 0; offset < total; offset += FELICA_REQUEST_SERVICE_MAX_NODES) {
+        const uint32_t remaining = total - offset;
+        const uint8_t batch = (remaining > FELICA_REQUEST_SERVICE_MAX_NODES) ?
+                                  FELICA_REQUEST_SERVICE_MAX_NODES :
+                                  (uint8_t)remaining;
+        error = felica_poller_request_service_v2(
+            instance, codes + offset, batch, &encryption_id, aes_versions, des_versions);
+        if(error != FelicaErrorNone) {
+            FURI_LOG_W(TAG, "Request Service v2 failed (offset=%lu, err=%d)", offset, error);
+            break;
+        }
+        for(uint8_t i = 0; i < batch; i++) {
+            const uint32_t node = offset + i;
+            if(node < area_count) {
+                FelicaArea* area = simple_array_get(system->areas, node);
+                area->aes_key_version = aes_versions[i];
+                area->key_version = des_versions[i];
+            } else {
+                FelicaService* service = simple_array_get(system->services, node - area_count);
+                service->aes_key_version = aes_versions[i];
+                service->key_version = des_versions[i];
+            }
+        }
+    }
+
+    felica_poller_read_card_record(instance, FELICA_CMD_GET_SYSTEM_STATUS, &system->status);
+    FURI_LOG_I(
+        TAG,
+        "AES System: encryption ID %02X, key version %04X, status %u bytes",
+        system->aes.encryption_id,
+        system->aes.key_version,
+        system->status.length);
+}
+
 NfcCommand felica_poller_state_handler_activate(FelicaPoller* instance) {
     FURI_LOG_D(TAG, "Activate");
 
@@ -102,6 +236,8 @@ NfcCommand felica_poller_state_handler_activate(FelicaPoller* instance) {
 
         switch(instance->data->workflow_type) {
         case FelicaStandard:
+            felica_poller_read_comm_performance(instance);
+            felica_poller_read_spec_version(instance);
             instance->state = FelicaPollerStateListSystem;
             break;
         case FelicaLite:
@@ -435,6 +571,8 @@ NfcCommand felica_poller_state_handler_traverse_standard_system(FelicaPoller* in
                 key_vers[area_cnt + i];
 
         FURI_LOG_I(TAG, "System key version: %04X (all_ok=%d)", system->key_version, all_ok);
+
+        felica_poller_read_system_aes(instance, system, codes, area_cnt, total);
 
         free(codes);
         free(key_vers);

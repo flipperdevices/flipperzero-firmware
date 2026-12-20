@@ -216,7 +216,9 @@ bool felica_log_is_enabled(void) {
 }
 
 void felica_log_session_start(void) {
-    if(!felica_log_enabled) return;
+    // The trace holds session nonces and decrypted payloads in the clear, so it is only
+    // written on a device set up for debugging (Settings > System > Debug).
+    if(!felica_log_enabled || !furi_hal_rtc_is_flag_set(FuriHalRtcFlagDebug)) return;
 
     if(felica_log) {
         felica_log->session_count++;

@@ -229,7 +229,7 @@ static uint16_t felica_std_get_u16le(const uint8_t* data) {
     return (uint16_t)(data[0] | ((uint16_t)data[1] << 8));
 }
 
-static const FelicaArea* felica_std_find_area(const FelicaSystem* system, uint16_t code) {
+const FelicaArea* felica_std_find_area(const FelicaSystem* system, uint16_t code) {
     const uint32_t count = simple_array_get_count(system->areas);
     for(uint32_t i = 0; i < count; i++) {
         const FelicaArea* area = simple_array_cget(system->areas, i);
@@ -425,6 +425,7 @@ FelicaError felica_listener_command_handler_auth1(
     }
     instance->auth_service_count = service_count;
     instance->auth_system_idx = instance->current_system_idx;
+    instance->auth_scheme = FELICA_LISTENER_AUTH_SCHEME_DES;
     instance->des_comm_counter = 0;
 
     // Unofficial manual §7.1.3: the group key folds the Area Code List, the user key the
@@ -530,6 +531,11 @@ FelicaError felica_listener_command_handler_auth2(
     const uint8_t mode = instance->mode;
     if((mode != FELICA_LISTENER_MODE_1) && (mode != FELICA_LISTENER_MODE_2)) {
         felica_log_error("Auth2 ignored in Mode %u", mode);
+        return FelicaErrorProtocol;
+    }
+    if(instance->auth_scheme != FELICA_LISTENER_AUTH_SCHEME_DES) {
+        // The session was opened with Authentication1 v2: it only takes the AES commands.
+        felica_log_error("Auth2 ignored: the session is not a DES one");
         return FelicaErrorProtocol;
     }
     if(instance->auth_system_idx != instance->current_system_idx) {
@@ -747,7 +753,9 @@ FelicaError felica_listener_command_handler_secure_read(
     FelicaListener* instance,
     const FelicaListenerGenericRequest* const generic_request) {
     // Read runs in Mode 2 only (unofficial manual §5 (5)); the dispatcher gates it too.
+    // In Mode 2 of an AES session a real AES card stays silent and keeps the session.
     if(instance->mode != FELICA_LISTENER_MODE_2) return FelicaErrorProtocol;
+    if(instance->auth_scheme != FELICA_LISTENER_AUTH_SCHEME_DES) return FelicaErrorProtocol;
 
     const uint8_t* raw = (const uint8_t*)generic_request;
     uint8_t plain[FELICA_STD_SECURE_BODY_MAX];
@@ -839,6 +847,7 @@ FelicaError felica_listener_command_handler_secure_write(
     const FelicaListenerGenericRequest* const generic_request) {
     // Write runs in Mode 2 only (unofficial manual §5 (5)); the dispatcher gates it too.
     if(instance->mode != FELICA_LISTENER_MODE_2) return FelicaErrorProtocol;
+    if(instance->auth_scheme != FELICA_LISTENER_AUTH_SCHEME_DES) return FelicaErrorProtocol;
 
     const uint8_t* raw = (const uint8_t*)generic_request;
     uint8_t plain[FELICA_STD_SECURE_BODY_MAX];

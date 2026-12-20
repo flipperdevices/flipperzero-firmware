@@ -88,6 +88,18 @@ FelicaError felica_poller_polling(
         bit_buffer_write_bytes_mid(
             instance->rx_buffer, resp->pmm.data, sizeof(FelicaIDm) + 2, sizeof(FelicaPMm));
 
+        // LEN 01 IDm(8) PMm(8) [Request Data(2)]
+        const size_t request_data_offset = sizeof(FelicaIDm) + sizeof(FelicaPMm) + 2;
+        resp->has_request_data = bit_buffer_get_size_bytes(instance->rx_buffer) >=
+                                 request_data_offset + sizeof(resp->request_data);
+        if(resp->has_request_data) {
+            bit_buffer_write_bytes_mid(
+                instance->rx_buffer,
+                resp->request_data,
+                request_data_offset,
+                sizeof(resp->request_data));
+        }
+
     } while(false);
 
     return error;
@@ -313,6 +325,91 @@ FelicaError felica_poller_request_service(
         key_versions_out[i] = 0xFFFF;
     }
 
+    return FelicaErrorNone;
+}
+
+FelicaError felica_poller_request_service_v2(
+    FelicaPoller* instance,
+    const uint16_t* codes,
+    uint8_t code_count,
+    uint8_t* encryption_id,
+    uint16_t* aes_versions_out,
+    uint16_t* des_versions_out) {
+    furi_assert(instance);
+    furi_assert(codes);
+    furi_assert(encryption_id);
+    furi_assert(aes_versions_out);
+    furi_assert(des_versions_out);
+    furi_assert(code_count >= 1 && code_count <= FELICA_REQUEST_SERVICE_MAX_NODES);
+
+    // data = n(1) + codes(2n)
+    uint8_t data[1 + FELICA_REQUEST_SERVICE_MAX_NODES * 2];
+    data[0] = code_count;
+    for(uint8_t i = 0; i < code_count; i++) {
+        data[1 + i * 2] = (uint8_t)(codes[i] & 0xFF);
+        data[2 + i * 2] = (uint8_t)(codes[i] >> 8);
+    }
+    felica_poller_prepare_tx_buffer_raw(
+        instance, FELICA_CMD_REQUEST_SERVICE_V2, data, (uint8_t)(1 + code_count * 2));
+    bit_buffer_reset(instance->rx_buffer);
+
+    FelicaError error = felica_poller_frame_exchange(
+        instance, instance->tx_buffer, instance->rx_buffer, FELICA_POLLER_POLLING_FWT);
+    if(error != FelicaErrorNone) return error;
+
+    // Response: LEN 33 IDm(8) SF1 SF2 [EncryptionID n KeyVersions(2n or 4n)], unofficial
+    // manual Table 6.24. With two lists the AES one comes first.
+    const size_t rx_len = bit_buffer_get_size_bytes(instance->rx_buffer);
+    const uint8_t* rx = bit_buffer_get_data(instance->rx_buffer);
+    if((rx_len < 12) || (rx[1] != FELICA_CMD_REQUEST_SERVICE_V2_RESP)) return FelicaErrorProtocol;
+    if(rx[10] != 0x00) return FelicaErrorFeatureUnsupported;
+    if((rx_len < 14) || (rx[13] != code_count)) return FelicaErrorProtocol;
+
+    *encryption_id = rx[12];
+    const bool has_des_list = felica_encryption_id_has_des_list(rx[12]);
+    const size_t lists_size = (size_t)code_count * (has_des_list ? 4U : 2U);
+    if(rx_len < 14 + lists_size) return FelicaErrorProtocol;
+
+    const uint8_t* aes_list = rx + 14;
+    const uint8_t* des_list = aes_list + (size_t)code_count * 2U;
+    for(uint8_t i = 0; i < code_count; i++) {
+        aes_versions_out[i] = (uint16_t)(aes_list[i * 2] | ((uint16_t)aes_list[i * 2 + 1] << 8));
+        des_versions_out[i] =
+            has_des_list ? (uint16_t)(des_list[i * 2] | ((uint16_t)des_list[i * 2 + 1] << 8)) :
+                           FELICA_KEY_VERSION_UNKNOWN;
+    }
+    return FelicaErrorNone;
+}
+
+FelicaError felica_poller_read_card_record(
+    FelicaPoller* instance,
+    uint8_t command,
+    FelicaCardRecord* record) {
+    furi_assert(instance);
+    furi_assert(record);
+
+    memset(record, 0, sizeof(*record));
+    record->state = FelicaPollingDataAbsent;
+
+    const uint8_t reserved[2] = {0x00, 0x00};
+    felica_poller_prepare_tx_buffer_raw(instance, command, reserved, sizeof(reserved));
+    bit_buffer_reset(instance->rx_buffer);
+
+    FelicaError error = felica_poller_frame_exchange(
+        instance, instance->tx_buffer, instance->rx_buffer, FELICA_POLLER_POLLING_FWT);
+    if(error != FelicaErrorNone) return error;
+
+    // Response: LEN code+1 IDm(8) SF1 SF2 body
+    const size_t rx_len = bit_buffer_get_size_bytes(instance->rx_buffer);
+    const uint8_t* rx = bit_buffer_get_data(instance->rx_buffer);
+    if((rx_len < 12) || (rx[1] != (uint8_t)(command + 1U))) return FelicaErrorProtocol;
+    if(rx[10] != 0x00) return FelicaErrorFeatureUnsupported;
+
+    const size_t body_len = rx_len - 12;
+    if(body_len > FELICA_CARD_RECORD_SIZE_MAX) return FelicaErrorProtocol;
+    memcpy(record->data, rx + 12, body_len);
+    record->length = (uint8_t)body_len;
+    record->state = FelicaPollingDataPresent;
     return FelicaErrorNone;
 }
 

@@ -10,14 +10,19 @@
 
 #define FELICA_LISTENER_RESPONSE_POLLING (0x01U)
 
-#define FELICA_LISTENER_REQUEST_NONE        (0x00U)
-#define FELICA_LISTENER_REQUEST_SYSTEM_CODE (0x01U)
-#define FELICA_LISTENER_REQUEST_PERFORMANCE (0x02U)
-
 #define FELICA_LISTENER_SYSTEM_CODE_NDEF  (__builtin_bswap16(0x12FCU))
 #define FELICA_LISTENER_SYSTEM_CODE_LITES (__builtin_bswap16(0x88B4U))
 
-#define FELICA_LISTENER_PERFORMANCE_VALUE (__builtin_bswap16(0x0083U))
+/* Communication performance (Polling Request Code 02) in transmission order: 212 and
+ * 424 kbps with automatic detection. FeliCa Lite(-S) always reports it; a FeliCa Standard
+ * dump reports what was read from its card and only falls back to this when the dump
+ * predates that record. */
+#define FELICA_LISTENER_PERFORMANCE_DEFAULT_D0 (0x00U)
+#define FELICA_LISTENER_PERFORMANCE_DEFAULT_D1 (0x83U)
+
+/* Polling response, LEN included: LEN 01 IDm(8) PMm(8) [Request Data(2)]. */
+#define FELICA_LISTENER_POLLING_RESPONSE_LENGTH     (18U)
+#define FELICA_LISTENER_POLLING_REQUEST_DATA_LENGTH (2U)
 
 /* Request lengths, LEN byte included (unofficial manual Tables 6.8, 6.14, 6.16, 6.30). */
 #define FELICA_LISTENER_IDM_REQUEST_LENGTH_MIN      (10U) // LEN CC IDm(8)
@@ -29,6 +34,10 @@
 #define FELICA_LISTENER_AUTHENTICATION2_LENGTH      (18U) // LEN 12 IDm(8) 2B(8)
 #define FELICA_LISTENER_REQUEST_SERVICE_NODE_MAX    (32U)
 #define FELICA_LISTENER_REQUEST_SERVICE_LIST_OFFSET (11U) // LEN 02 IDm(8) n | NodeCodeList(2n)
+#define FELICA_LISTENER_RESERVED_REQUEST_LENGTH     (12U) // LEN 38/3C IDm(8) 0000
+#define FELICA_LISTENER_AUTHENTICATION2_V2_LENGTH   (26U) // LEN 42 IDm(8) 2B(16)
+/* LEN 33 IDm(8) SF1 SF2, what is left of a Request Service v2 response on an error. */
+#define FELICA_LISTENER_STATUS_RESPONSE_LENGTH      (12U)
 
 #define TAG "FelicaListener"
 
@@ -86,43 +95,21 @@ FelicaListener* felica_listener_alloc(Nfc* nfc, FelicaData* data) {
     felica_listener_clear_auth_session(instance);
     felica_listener_refill_r2(instance);
     nfc_config(instance->nfc, NfcModeListener, NfcTechFelica);
-    // Power-up state is Mode 0 (unofficial manual §5 (2)). Program the automatic
-    // SENSF_RES explicitly rather than relying on what nfc_config() left in the chip, so
-    // the state felica_listener_set_mode() compares against is the chip's.
-    instance->mode = FELICA_LISTENER_MODE_0;
-    instance->sensf_res_enabled = false;
-    felica_listener_set_mode(instance, FELICA_LISTENER_MODE_0);
-
-    // nfc_listener_alloc() works on a copy of the loaded NFC data. Log the same
-    // boundary entries here to catch stale firmware or corruption during that copy.
-    if(simple_array_get_count(data->systems) > 0) {
-        const FelicaSystem* system = simple_array_cget(data->systems, 0);
-        const uint32_t public_block_count = simple_array_get_count(system->public_blocks);
-        const uint16_t diagnostic_entries[] = {0x19, 0x1E};
-        FURI_LOG_I(TAG, "PBHEX3 listener active: blocks=%lu", public_block_count);
-        for(size_t i = 0; i < COUNT_OF(diagnostic_entries); i++) {
-            const uint16_t entry = diagnostic_entries[i];
-            if(entry >= public_block_count) continue;
-            const FelicaPublicBlock* block = simple_array_cget(system->public_blocks, entry);
-            FURI_LOG_I(
-                TAG,
-                "PBHEX3 listener: entry=%04X service=%04X block=%02X",
-                entry,
-                block->service_code,
-                block->block_idx);
-        }
-    }
 
     // The PMm is emulated exactly as it was read from the NFC file, including the
-    // response-time bytes 2-7.
-    // For FeliCa Standard dumps SYS_C (a Lite block) reads 0000, so the chip's automatic
-    // SENSF_RES only covers the FFFF wildcard and every real System Code is answered in
-    // software by felica_listener_process_polling(). That split is deliberate: handing
-    // the chip System 0's own code would let it answer that Polling too, and a frame
-    // that also reaches software (as FFFF is seen to) would then be answered twice.
+    // response-time bytes 2-7. The chip's automatic SENSF_RES only serves FeliCa
+    // Lite(-S), whose SYS_C block holds the one System Code it answers besides FFFF.
     const uint16_t system_code = *(uint16_t*)data->data.fs.sys_c.data;
     nfc_felica_listener_set_sensf_res_data(
         nfc, data->idm.data, sizeof(data->idm), data->pmm.data, sizeof(data->pmm), system_code);
+
+    // Power-up state is Mode 0 (unofficial manual §5 (2)). Program the automatic
+    // SENSF_RES explicitly rather than relying on what nfc_config() left in the chip:
+    // it must be off from the first frame on for a FeliCa Standard card, whose Polling
+    // is answered here (see felica_listener_chip_answers_polling()).
+    instance->mode = FELICA_LISTENER_MODE_0;
+    instance->sensf_res_enabled = felica_listener_chip_answers_polling(instance);
+    nfc_felica_listener_set_sensf_res_enabled(instance->nfc, instance->sensf_res_enabled);
 
     return instance;
 }
@@ -251,6 +238,141 @@ static FelicaError felica_listener_command_handler_request_response(
     return felica_listener_frame_exchange(instance, instance->tx_buffer);
 }
 
+// AES and DES key version of the node `code` names (FFFF = the System itself). Both are
+// FFFF for a code that names no node of the System, which is also what a node without a
+// key of that kind reports. Either output may be NULL.
+static void felica_listener_node_key_versions(
+    const FelicaSystem* system,
+    uint16_t code,
+    uint16_t* aes_version,
+    uint16_t* des_version) {
+    uint16_t aes = FELICA_KEY_VERSION_UNKNOWN;
+    uint16_t des = FELICA_KEY_VERSION_UNKNOWN;
+    if(code == FELICA_SYSTEM_CODE_CODE) {
+        aes = system->aes.key_version;
+        des = system->key_version;
+    } else {
+        const FelicaArea* area = felica_std_find_area(system, code);
+        const FelicaService* service = area ? NULL : felica_std_find_service(system, code);
+        if(area) {
+            aes = area->aes_key_version;
+            des = area->key_version;
+        } else if(service) {
+            aes = service->aes_key_version;
+            des = service->key_version;
+        }
+    }
+    if(aes_version) *aes_version = aes;
+    if(des_version) *des_version = des;
+}
+
+/* Request Service v2 (32), unofficial manual Tables 6.23 and 6.24.
+ * Request:  LEN 32 IDm(8) n NodeCodeList(2n, LE)
+ * Response: LEN 33 IDm(8) SF1 SF2 [EncryptionID n KeyVersionList(2n or 4n, LE)]
+ * With Encryption Identifier 41 or 43 the AES list is followed by the DES list.
+ *
+ * Checked on a real AES card (IC code 44): n = 0 and n = 33 are answered FF A1 with
+ * nothing behind the flags, a Node Code List shorter than n is not answered, bytes past
+ * the list are ignored, an unknown node reports FFFF in both lists, and the command
+ * runs in every mode. */
+static FelicaError felica_listener_command_handler_request_service_v2(
+    FelicaListener* instance,
+    const FelicaListenerGenericRequest* const generic_request) {
+    const uint8_t* raw = (const uint8_t*)generic_request;
+    const FelicaSystem* system = felica_listener_get_current_system(instance);
+    if(!system || !felica_system_has_aes(system)) {
+        felica_log_error("Request Service v2 ignored: System has no AES");
+        return FelicaErrorNotPresent;
+    }
+
+    const uint8_t n = raw[FELICA_LISTENER_REQUEST_SERVICE_LIST_OFFSET - 1];
+    const bool count_valid = (n != 0) && (n <= FELICA_LISTENER_REQUEST_SERVICE_NODE_MAX);
+    if(count_valid && (raw[0] < FELICA_LISTENER_REQUEST_SERVICE_LIST_OFFSET + 2U * n)) {
+        felica_log_error("Request Service v2 ignored: LEN %u too short for n=%u", raw[0], n);
+        return FelicaErrorProtocol;
+    }
+
+    const bool has_des_list = felica_encryption_id_has_des_list(system->aes.encryption_id);
+    uint8_t resp
+        [FELICA_LISTENER_STATUS_RESPONSE_LENGTH + 2U +
+         4U * FELICA_LISTENER_REQUEST_SERVICE_NODE_MAX];
+    size_t resp_size = FELICA_LISTENER_STATUS_RESPONSE_LENGTH;
+    resp[1] = FELICA_CMD_REQUEST_SERVICE_V2_RESP;
+    const FelicaIDm current_idm = felica_listener_get_current_idm(instance);
+    memcpy(resp + 2, current_idm.data, FELICA_IDM_SIZE);
+    if(!count_valid) {
+        resp[10] = 0xFF;
+        resp[11] = 0xA1;
+    } else {
+        resp[10] = 0x00;
+        resp[11] = 0x00;
+        resp[resp_size++] = system->aes.encryption_id;
+        resp[resp_size++] = n;
+        uint8_t* aes_list = resp + resp_size;
+        uint8_t* des_list = aes_list + 2U * n;
+        for(uint8_t i = 0; i < n; i++) {
+            const uint8_t* entry = raw + FELICA_LISTENER_REQUEST_SERVICE_LIST_OFFSET + 2U * i;
+            uint16_t aes_version = 0;
+            uint16_t des_version = 0;
+            felica_listener_node_key_versions(
+                system,
+                (uint16_t)(entry[0] | ((uint16_t)entry[1] << 8)),
+                &aes_version,
+                &des_version);
+            aes_list[2U * i] = (uint8_t)(aes_version & 0xFF);
+            aes_list[2U * i + 1] = (uint8_t)(aes_version >> 8);
+            if(has_des_list) {
+                des_list[2U * i] = (uint8_t)(des_version & 0xFF);
+                des_list[2U * i + 1] = (uint8_t)(des_version >> 8);
+            }
+        }
+        resp_size += (has_des_list ? 4U : 2U) * n;
+    }
+    resp[0] = (uint8_t)resp_size;
+
+    bit_buffer_reset(instance->tx_buffer);
+    bit_buffer_append_bytes(instance->tx_buffer, resp, resp_size);
+    return felica_listener_frame_exchange(instance, instance->tx_buffer);
+}
+
+/* Get System Status (38) and Request Specification Version (3C), unofficial manual
+ * Tables 6.25-6.28. Request: LEN code IDm(8) 0000. Response: LEN code+1 IDm(8) SF1 SF2
+ * body. The body is card dependent (the meaning of the System Status one is not even
+ * documented), so it is replayed as it was read from the card.
+ *
+ * Checked on a real AES card (IC code 44): both run in every mode, ignore the value of
+ * the reserved bytes and bytes behind them, and are not answered without them. */
+static FelicaError felica_listener_command_handler_card_record(
+    FelicaListener* instance,
+    const FelicaListenerGenericRequest* const generic_request) {
+    const uint8_t code = generic_request->header.code;
+    const FelicaSystem* system = felica_listener_get_current_system(instance);
+    const FelicaCardRecord* record = NULL;
+    if(code == FELICA_CMD_REQUEST_SPEC_VERSION) {
+        record = &instance->data->spec_version;
+    } else if(system) {
+        record = &system->status;
+    }
+    if(!record || (record->state != FelicaPollingDataPresent)) {
+        felica_log_error("Command %02X ignored: the card's answer is not in the dump", code);
+        return FelicaErrorNotPresent;
+    }
+
+    uint8_t resp[FELICA_LISTENER_STATUS_RESPONSE_LENGTH + FELICA_CARD_RECORD_SIZE_MAX];
+    const size_t resp_size = FELICA_LISTENER_STATUS_RESPONSE_LENGTH + record->length;
+    resp[0] = (uint8_t)resp_size;
+    resp[1] = (uint8_t)(code + 1U);
+    const FelicaIDm current_idm = felica_listener_get_current_idm(instance);
+    memcpy(resp + 2, current_idm.data, FELICA_IDM_SIZE);
+    resp[10] = 0x00;
+    resp[11] = 0x00;
+    memcpy(resp + FELICA_LISTENER_STATUS_RESPONSE_LENGTH, record->data, record->length);
+
+    bit_buffer_reset(instance->tx_buffer);
+    bit_buffer_append_bytes(instance->tx_buffer, resp, resp_size);
+    return felica_listener_frame_exchange(instance, instance->tx_buffer);
+}
+
 static FelicaError felica_listener_command_handler_request_service(
     FelicaListener* instance,
     const FelicaListenerGenericRequest* const generic_request) {
@@ -297,6 +419,13 @@ static FelicaError felica_listener_command_handler_request_service(
                     }
                 }
             }
+        }
+
+        // A node without a DES key reports its AES key version here: a real AES card
+        // (IC code 44, Encryption Identifier 41, every DES key version FFFF) answers the
+        // legacy command with exactly the AES list of Request Service v2.
+        if((kv == FELICA_KEY_VERSION_UNKNOWN) && system && felica_system_has_aes(system)) {
+            felica_listener_node_key_versions(system, req_code, &kv, NULL);
         }
 
         resp_buf[11 + i * 2] = (uint8_t)(kv & 0xFF);
@@ -498,6 +627,33 @@ static FelicaError felica_listener_dispatch(
             return felica_listener_command_handler_reset_mode(instance, generic_request);
         }
         break;
+    case FELICA_CMD_REQUEST_SERVICE_V2:
+        if(is_standard) {
+            return felica_listener_command_handler_request_service_v2(instance, generic_request);
+        }
+        break;
+    case FELICA_CMD_GET_SYSTEM_STATUS:
+    case FELICA_CMD_REQUEST_SPEC_VERSION:
+        if(is_standard) {
+            return felica_listener_command_handler_card_record(instance, generic_request);
+        }
+        break;
+    case FELICA_CMD_AUTHENTICATION1_V2:
+        if(is_standard) {
+            return felica_listener_command_handler_auth1_v2(instance, generic_request);
+        }
+        break;
+    case FELICA_CMD_AUTHENTICATION2_V2:
+        if(is_standard) {
+            return felica_listener_command_handler_auth2_v2(instance, generic_request);
+        }
+        break;
+    case FELICA_CMD_READ_V2:
+        if(is_standard) return felica_listener_command_handler_read_v2(instance, generic_request);
+        break;
+    case FELICA_CMD_WRITE_V2:
+        if(is_standard) return felica_listener_command_handler_write_v2(instance, generic_request);
+        break;
     default:
         break;
     }
@@ -512,6 +668,7 @@ static FelicaError felica_listener_dispatch(
  *   Command                          M0  M1  M2   after success
  *   00    Polling, current System     R   -   -   unchanged
  *   00    Polling, another System     R   R   R   that System, Mode 0
+ *         (always answered in software; the chip's automatic SENSF_RES stays off)
  *   02    Request Service             R   R   R   unchanged
  *   04    Request Response            R   R   R   unchanged, reports 0/1/2
  *   06/08 Read/Write w/o Encryption   R   -   -   Mode 0
@@ -521,7 +678,19 @@ static FelicaError felica_listener_dispatch(
  *   12    Authentication2             -   R   R   Mode 2
  *   14/16 Read/Write (secure)         -   -   R   Mode 2
  *   3E    Reset Mode                  R   R   R   Mode 0, session ended
+ *   -- AES and AES/DES cards only; an older card does not know these codes --
+ *   32    Request Service v2          R   R   R   unchanged
+ *   38    Get System Status           R   R   R   unchanged
+ *   3C    Request Specification Ver.  R   R   R   unchanged
+ *   40    Authentication1 v2          R   R   R   Mode 1, new AES session
+ *   42    Authentication2 v2          -   R   -   Mode 2
+ *   44/46 Read v2/Write v2            -   -   R   Mode 2
  *   R: processed. -: no response, and mode, System and session stay as they are.
+ *
+ * Mode 1 and Mode 2 belong to the scheme of the Authentication1 that opened the session:
+ * in a DES session 42/44/46 are not answered, in an AES session 12/14/16 are not (the
+ * handlers check it). The AES rows were checked against a real AES card (IC code 44),
+ * including that Authentication2 v2 is not answered a second time in Mode 2.
  *
  * Every command above except Polling and 14/16 carries an IDm. Addressed to another
  * System's IDm, it first switches to that System in Mode 0 with the session ended, and
@@ -578,11 +747,66 @@ static const FelicaListenerStandardCommand felica_listener_standard_commands[] =
     {FELICA_CMD_READ, FELICA_LISTENER_MODES_AUTHENTICATED, 0, false},
     {FELICA_CMD_WRITE, FELICA_LISTENER_MODES_AUTHENTICATED, 0, false},
     {FELICA_CMD_RESET_MODE, FELICA_LISTENER_MODES_ANY, FELICA_LISTENER_RESET_MODE_LENGTH, true},
+    {FELICA_CMD_REQUEST_SERVICE_V2,
+     FELICA_LISTENER_MODES_ANY,
+     FELICA_LISTENER_REQUEST_SERVICE_LIST_OFFSET,
+     true},
+    {FELICA_CMD_GET_SYSTEM_STATUS,
+     FELICA_LISTENER_MODES_ANY,
+     FELICA_LISTENER_RESERVED_REQUEST_LENGTH,
+     true},
+    {FELICA_CMD_REQUEST_SPEC_VERSION,
+     FELICA_LISTENER_MODES_ANY,
+     FELICA_LISTENER_RESERVED_REQUEST_LENGTH,
+     true},
+    {FELICA_CMD_AUTHENTICATION1_V2, FELICA_LISTENER_MODES_ANY, 0, true},
+    {FELICA_CMD_AUTHENTICATION2_V2,
+     FELICA_LISTENER_MODE_BIT(FELICA_LISTENER_MODE_1),
+     FELICA_LISTENER_AUTHENTICATION2_V2_LENGTH,
+     true},
+    {FELICA_CMD_READ_V2, FELICA_LISTENER_MODES_AUTHENTICATED, 0, false},
+    {FELICA_CMD_WRITE_V2, FELICA_LISTENER_MODES_AUTHENTICATED, 0, false},
 };
 
-static const FelicaListenerStandardCommand* felica_listener_find_standard_command(uint8_t code) {
+// Whether the emulated card knows a command code at all. The commands of the AES
+// generation are unknown to an older card, which then ignores them like any other
+// unknown code - without switching Systems. What the dump recorded decides:
+//   3C  the card answered Request Specification Version;
+//   38  some System answered Get System Status;
+//   32, 40-46  some System answered Request Service v2, i.e. has AES.
+// A known code addressed to a System without that data is left to its handler.
+static bool felica_listener_card_knows_command(const FelicaListener* instance, uint8_t code) {
+    const FelicaData* data = instance->data;
+    switch(code) {
+    case FELICA_CMD_REQUEST_SPEC_VERSION:
+        return data->spec_version.state == FelicaPollingDataPresent;
+    case FELICA_CMD_GET_SYSTEM_STATUS:
+    case FELICA_CMD_REQUEST_SERVICE_V2:
+    case FELICA_CMD_AUTHENTICATION1_V2:
+    case FELICA_CMD_AUTHENTICATION2_V2:
+    case FELICA_CMD_READ_V2:
+    case FELICA_CMD_WRITE_V2: {
+        const uint32_t system_count = simple_array_get_count(data->systems);
+        for(uint32_t i = 0; i < system_count; i++) {
+            const FelicaSystem* system = simple_array_cget(data->systems, i);
+            if(code == FELICA_CMD_GET_SYSTEM_STATUS) {
+                if(system->status.state == FelicaPollingDataPresent) return true;
+            } else if(felica_system_has_aes(system)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    default:
+        return true;
+    }
+}
+
+static const FelicaListenerStandardCommand*
+    felica_listener_find_standard_command(const FelicaListener* instance, uint8_t code) {
     for(size_t i = 0; i < COUNT_OF(felica_listener_standard_commands); i++) {
         if(felica_listener_standard_commands[i].code == code) {
+            if(!felica_listener_card_knows_command(instance, code)) return NULL;
             return &felica_listener_standard_commands[i];
         }
     }
@@ -616,7 +840,8 @@ static FelicaError felica_listener_process_standard_request(
 
     // Unknown commands may be ignored (JIS X 6319-4 §7). They don't switch Systems
     // either: without knowing the layout there is no IDm to trust.
-    const FelicaListenerStandardCommand* command = felica_listener_find_standard_command(code);
+    const FelicaListenerStandardCommand* command =
+        felica_listener_find_standard_command(instance, code);
     if(!command) {
         felica_log_error("Unsupported command %02X", code);
         return FelicaErrorNotPresent;
@@ -669,22 +894,23 @@ static FelicaError felica_listener_process_standard_request(
 static FelicaError felica_listener_process_lite_request(
     FelicaListener* instance,
     const FelicaListenerGenericRequest* request) {
-    // FeliCa Lite(-S) keeps its upstream behaviour: one IDm, no mode gating, and the
-    // Standard-only commands are refused by the dispatcher.
+    // FeliCa Lite(-S): one IDm, no modes, and besides Polling only Read and Write Without
+    // Encryption. A real FeliCa Lite-S (IC type F1) stays silent on Request Service,
+    // Request Response, Search Service Code and Request System Code and carries on
+    // answering Read afterwards, so those are ignored here rather than answered from a
+    // file system the card does not have.
+    const uint8_t code = request->header.code;
+    if((code != FELICA_CMD_READ_WITHOUT_ENCRYPTION) &&
+       (code != FELICA_CMD_WRITE_WITHOUT_ENCRYPTION)) {
+        felica_log_error("Unsupported command %02X", code);
+        return FelicaErrorNotPresent;
+    }
     if(request->length < FELICA_LISTENER_IDM_REQUEST_LENGTH_MIN ||
        !felica_listener_check_idm(instance, &request->header.idm)) {
         felica_log_error("Wrong IDm");
         return FelicaErrorNotPresent;
     }
     return felica_listener_dispatch(instance, request);
-}
-
-static void felica_listener_populate_polling_response_header(
-    FelicaListener* instance,
-    FelicaListenerPollingResponseHeader* resp) {
-    resp->idm = felica_listener_get_current_idm(instance);
-    resp->pmm = instance->data->pmm;
-    resp->response_code = FELICA_LISTENER_RESPONSE_POLLING;
 }
 
 // Both codes in wire order (first byte in the low half). "各バイト0xFFはワイルドカード"
@@ -725,6 +951,12 @@ static bool felica_listener_resolve_polling_target(
     // システムに対して比較が行われます" - System 0 first, then upward, so FFFF always
     // selects System 0 (U-MAN §4.4.2 as quoted by felica-rs polling_target_index).
     uint32_t system_count = simple_array_get_count(data->systems);
+    if((data->workflow_type == FelicaStandard) && (system_count == 0)) {
+        // A Standard dump without a System still is a card with an IDm: it stays
+        // detectable through the wildcard, but has no System Code to report.
+        *system_code = FELICA_SYSTEM_CODE_CODE;
+        return requested == FELICA_SYSTEM_CODE_CODE;
+    }
     if(system_count > FELICA_LISTENER_SYSTEM_COUNT_MAX) {
         system_count = FELICA_LISTENER_SYSTEM_COUNT_MAX;
     }
@@ -740,6 +972,60 @@ static bool felica_listener_resolve_polling_target(
     return false;
 }
 
+// Request Data for a Polling response (unofficial manual Tables 6.2 and 6.5; JIS X
+// 6319-4 §8.3.5). Returns its length: two bytes, or none for Request Code 00 and for a
+// code the card does not know, which it treats exactly like 00.
+//   01  System Code of the System that answers - the card's own, never the wildcard
+//       the reader may have sent.
+//   02  Communication performance. Card dependent: the value follows the bit rates the
+//       IC supports, and ICs older than the Request Code return nothing. A FeliCa
+//       Standard dump answers what was read from its card.
+static size_t felica_listener_polling_request_data(
+    const FelicaListener* instance,
+    uint8_t request_code,
+    uint16_t target_code,
+    uint8_t* request_data) {
+    const FelicaData* data = instance->data;
+    switch(request_code) {
+    case FELICA_POLLING_REQUEST_CODE_SYSTEM_CODE:
+        // FFFF is the wildcard, never a System's own code: the dump holds no System.
+        if(target_code == FELICA_SYSTEM_CODE_CODE) return 0;
+        // target_code is in wire order already.
+        memcpy(request_data, &target_code, FELICA_LISTENER_POLLING_REQUEST_DATA_LENGTH);
+        return FELICA_LISTENER_POLLING_REQUEST_DATA_LENGTH;
+    case FELICA_POLLING_REQUEST_CODE_COMM_PERFORMANCE:
+        if(data->workflow_type == FelicaStandard) {
+            if(data->comm_performance.state == FelicaPollingDataAbsent) return 0;
+            if(data->comm_performance.state == FelicaPollingDataPresent) {
+                memcpy(
+                    request_data,
+                    data->comm_performance.data,
+                    FELICA_LISTENER_POLLING_REQUEST_DATA_LENGTH);
+                return FELICA_LISTENER_POLLING_REQUEST_DATA_LENGTH;
+            }
+        }
+        request_data[0] = FELICA_LISTENER_PERFORMANCE_DEFAULT_D0;
+        request_data[1] = FELICA_LISTENER_PERFORMANCE_DEFAULT_D1;
+        return FELICA_LISTENER_POLLING_REQUEST_DATA_LENGTH;
+    default:
+        return 0;
+    }
+}
+
+/* Polling (00). Request: LEN 00 SystemCode(2) RequestCode TimeSlot.
+ *
+ * FeliCa Standard: every Polling is answered here, the chip's automatic SENSF_RES being
+ * off (felica_listener_chip_answers_polling()). What a card answers depends on the
+ * card, so everything comes from the dump:
+ *   - which System a code selects, each FF byte being a wildcard, System 0 first;
+ *   - the IDm of that System and the card's PMm;
+ *   - the Request Data, see felica_listener_polling_request_data().
+ * Mode 0 answers any matching Polling. Mode 1/2 answer only a Polling that selects
+ * another System, which then switches and drops to Mode 0 (unofficial manual §5 (8)(9),
+ * §4.1.6).
+ *
+ * FeliCa Lite(-S): the chip answers FFFF and SYS_C by itself; the virtual NDEF and
+ * Lite-S System Codes are answered here. */
 static FelicaError felica_listener_process_polling(
     FelicaListener* instance,
     const FelicaListenerGenericRequest* const request) {
@@ -751,6 +1037,7 @@ static FelicaError felica_listener_process_polling(
         return FelicaErrorProtocol;
     }
     const uint16_t requested = request->polling.system_code;
+    const bool is_standard = instance->data->workflow_type == FelicaStandard;
 
     uint8_t target_idx = 0;
     uint16_t target_code = FELICA_SYSTEM_CODE_CODE;
@@ -769,23 +1056,20 @@ static FelicaError felica_listener_process_polling(
         }
         // "システム切り替えのために別システムを指定したPollingコマンドは、いずれのモードでも
         // 実行できます" (§5 (9)): switch below, which lands in Mode 0 (§4.1.6), and answer.
-    } else if(requested == FELICA_SYSTEM_CODE_CODE) {
-        // In Mode 0 the chip answers FFFF by itself with System 0's IDm. Don't answer a
-        // second time, but follow the chip to System 0 as the reader now addresses it.
-        if(instance->data->workflow_type == FelicaStandard) {
-            felica_listener_select_system(instance, target_idx);
-        }
-        felica_log_error("Hardware Polling command leaking through");
+    } else if(!is_standard && (requested == FELICA_SYSTEM_CODE_CODE)) {
+        // FeliCa Lite(-S): the chip has answered FFFF by itself. Not a second time.
+        FURI_LOG_D(TAG, "Polling FFFF left to the chip");
         return FelicaErrorNotPresent;
     }
 
-    // Will always respond at Time Slot 0 for now. The slot timer starts first: it is the
-    // reference the response time is measured from.
+    // Always answered in Time Slot 0, which every Time Slot count a reader may ask for
+    // includes. The slot timer starts first: it is the reference the response time is
+    // measured from.
     nfc_felica_listener_timer_anticol_start(instance->nfc, 0);
 
     const uint8_t previous_system_idx = instance->current_system_idx;
     const uint8_t previous_mode = instance->mode;
-    if(instance->data->workflow_type == FelicaStandard) {
+    if(is_standard) {
         // A Polling selects the polled System, resetting to Mode 0 when it changes
         // (§4.1.6). The response IDm (and all subsequent commands) must reflect it.
         felica_listener_select_system(instance, target_idx);
@@ -793,19 +1077,22 @@ static FelicaError felica_listener_process_polling(
         instance->current_system_idx = target_idx;
     }
 
-    FelicaListenerPollingResponse resp;
-    felica_listener_populate_polling_response_header(instance, &resp.header);
-    resp.header.length = sizeof(FelicaListenerPollingResponse);
-    if(request->polling.request_code == FELICA_LISTENER_REQUEST_SYSTEM_CODE) {
-        resp.optional_request_data = target_code;
-    } else if(request->polling.request_code == FELICA_LISTENER_REQUEST_PERFORMANCE) {
-        resp.optional_request_data = FELICA_LISTENER_PERFORMANCE_VALUE;
-    } else {
-        resp.header.length = sizeof(FelicaListenerPollingResponseHeader);
-    }
+    uint8_t
+        resp[FELICA_LISTENER_POLLING_RESPONSE_LENGTH + FELICA_LISTENER_POLLING_REQUEST_DATA_LENGTH];
+    resp[1] = FELICA_LISTENER_RESPONSE_POLLING;
+    const FelicaIDm idm = felica_listener_get_current_idm(instance);
+    memcpy(resp + 2, idm.data, FELICA_IDM_SIZE);
+    memcpy(resp + 2 + FELICA_IDM_SIZE, instance->data->pmm.data, FELICA_PMM_SIZE);
+    const size_t resp_size = FELICA_LISTENER_POLLING_RESPONSE_LENGTH +
+                             felica_listener_polling_request_data(
+                                 instance,
+                                 request->polling.request_code,
+                                 target_code,
+                                 resp + FELICA_LISTENER_POLLING_RESPONSE_LENGTH);
+    resp[0] = (uint8_t)resp_size;
 
     bit_buffer_reset(instance->tx_buffer);
-    bit_buffer_append_bytes(instance->tx_buffer, (const uint8_t*)&resp, resp.header.length);
+    bit_buffer_append_bytes(instance->tx_buffer, resp, resp_size);
     const FelicaError error = felica_listener_frame_exchange(instance, instance->tx_buffer);
 
     if(previous_system_idx != instance->current_system_idx) {
@@ -873,12 +1160,8 @@ NfcCommand felica_listener_run(NfcGenericEvent event, void* context) {
         felica_log_event("Field On");
     } else if(nfc_event->type == NfcEventTypeListenerActivated) {
         instance->state = Felica_ListenerStateActivated;
-        // Raised after the chip answered a Polling by itself, which it does only in
-        // Mode 0 and always with System 0's IDm: the reader now talks to System 0.
-        if(instance->data->workflow_type == FelicaStandard &&
-           instance->mode == FELICA_LISTENER_MODE_0) {
-            felica_listener_select_system(instance, 0);
-        }
+        // Raised after the chip answered a Polling by itself: FeliCa Lite(-S) only, a
+        // FeliCa Standard dump answers every Polling in felica_listener_process_polling().
         FURI_LOG_D(TAG, "Activated");
         felica_log_event("Activated");
     } else if(nfc_event->type == NfcEventTypeFieldOff) {

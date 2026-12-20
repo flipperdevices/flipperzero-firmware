@@ -16,7 +16,21 @@
 //  1 - everything was saved as FeliCa Lite
 //  2 - FeliCa Standard systems/areas/services/public blocks
 //  3 - area end codes and system/area/service key versions
-static const uint32_t felica_data_format_version = 3;
+//  4 - FeliCa Standard: the card's Polling communication performance
+//  5 - FeliCa Standard AES: specification version, and per System the encryption
+//      identifier, system status and AES key versions and keys of every node
+static const uint32_t felica_data_format_version = 5;
+
+#define FELICA_POLLING_COMM_PERFORMANCE  "Polling communication performance"
+#define FELICA_POLLING_DATA_ABSENT_TEXT  "None"
+#define FELICA_POLLING_DATA_UNKNOWN_TEXT "Unknown"
+
+#define FELICA_SPECIFICATION_VERSION "Specification version"
+#define FELICA_LABEL_ENCRYPTION_ID   "Encryption ID: "
+#define FELICA_LABEL_SYSTEM_STATUS   "System status: "
+#define FELICA_LABEL_AES_KEY_VERSION "AES key version "
+#define FELICA_LABEL_AES_KEY         "AES key: "
+#define FELICA_LABEL_AES_INDIVIDUAL  "AES individual key: "
 
 /** @brief This is used in felica_prepare_first_block to define which 
  * type of block needs to be prepared.
@@ -73,6 +87,8 @@ void felica_reset(FelicaData* data) {
     memset(&data->idm, 0, sizeof(data->idm));
     memset(&data->pmm, 0, sizeof(data->pmm));
     memset(&data->data, 0, sizeof(data->data));
+    memset(&data->comm_performance, 0, sizeof(data->comm_performance));
+    memset(&data->spec_version, 0, sizeof(data->spec_version));
 }
 
 void felica_copy(FelicaData* data, const FelicaData* other) {
@@ -87,6 +103,8 @@ void felica_copy(FelicaData* data, const FelicaData* other) {
     data->blocks_read = other->blocks_read;
     data->data = other->data;
     data->workflow_type = other->workflow_type;
+    data->comm_performance = other->comm_performance;
+    data->spec_version = other->spec_version;
 
     simple_array_copy(data->systems, other->systems);
 }
@@ -96,6 +114,164 @@ bool felica_verify(FelicaData* data, const FuriString* device_type) {
     UNUSED(device_type);
 
     return false;
+}
+
+// Reads the `size` bytes behind `label` ("XX XX ... XX") out of a dump line.
+// A line without the label leaves `out` zeroed: the field is optional. A label followed
+// by anything else is an error, so a truncated key never loads as a different key.
+// Labels are matched case sensitively, which keeps "Key: " apart from "AES key: ".
+static bool
+    felica_load_labeled_bytes_n(const char* line, const char* label, uint8_t* out, size_t size) {
+    memset(out, 0, size);
+    const char* text = strstr(line, label);
+    if(!text) return true;
+    text += strlen(label);
+    for(size_t i = 0; i < size; i++) {
+        if(i != 0) {
+            if(*text != ' ') return false;
+            text++;
+        }
+        if((text[0] == '\0') || (text[1] == '\0') ||
+           !hex_char_to_uint8(text[0], text[1], &out[i])) {
+            return false;
+        }
+        text += 2;
+    }
+    return true;
+}
+
+static bool felica_load_labeled_bytes(const char* line, const char* label, uint8_t* out) {
+    return felica_load_labeled_bytes_n(line, label, out, 8);
+}
+
+// "XX XX ..." (at most FELICA_CARD_RECORD_SIZE_MAX bytes, ending at the end of the text or
+// at " |"), "None" (the card does not provide it) or "Unknown" (never asked).
+static bool felica_card_record_parse(const char* text, FelicaCardRecord* record) {
+    memset(record, 0, sizeof(*record));
+    if(strncmp(text, FELICA_POLLING_DATA_UNKNOWN_TEXT, strlen(FELICA_POLLING_DATA_UNKNOWN_TEXT)) ==
+       0) {
+        record->state = FelicaPollingDataUnknown;
+        return true;
+    }
+    if(strncmp(text, FELICA_POLLING_DATA_ABSENT_TEXT, strlen(FELICA_POLLING_DATA_ABSENT_TEXT)) ==
+       0) {
+        record->state = FelicaPollingDataAbsent;
+        return true;
+    }
+    size_t length = 0;
+    while(true) {
+        if((length >= FELICA_CARD_RECORD_SIZE_MAX) || (text[0] == '\0') || (text[1] == '\0') ||
+           !hex_char_to_uint8(text[0], text[1], &record->data[length])) {
+            return false;
+        }
+        length++;
+        text += 2;
+        if((text[0] == '\0') || (strncmp(text, " |", 2) == 0)) break;
+        if(text[0] != ' ') return false;
+        text++;
+    }
+    record->length = (uint8_t)length;
+    record->state = FelicaPollingDataPresent;
+    return true;
+}
+
+static void felica_card_record_print(const FelicaCardRecord* record, FuriString* str) {
+    switch(record->state) {
+    case FelicaPollingDataPresent:
+        for(size_t i = 0; i < record->length; i++) {
+            furi_string_cat_printf(str, i ? " %02X" : "%02X", record->data[i]);
+        }
+        break;
+    case FelicaPollingDataAbsent:
+        furi_string_cat(str, FELICA_POLLING_DATA_ABSENT_TEXT);
+        break;
+    default:
+        furi_string_cat(str, FELICA_POLLING_DATA_UNKNOWN_TEXT);
+        break;
+    }
+}
+
+static void
+    felica_cat_labeled_bytes(FuriString* str, const char* label, const uint8_t* data, size_t size) {
+    furi_string_cat_printf(str, " %s", label);
+    for(size_t i = 0; i < size; i++) {
+        furi_string_cat_printf(str, i ? " %02X" : "%02X", data[i]);
+    }
+    furi_string_cat(str, " |");
+}
+
+// AES key version and key of a node line. Both are optional: a line without them (data
+// format version 4 and older) describes a node with no AES key.
+static bool felica_load_aes_node(const char* line, uint16_t* key_version, uint8_t* key) {
+    *key_version = FELICA_KEY_VERSION_UNKNOWN;
+    const char* text = strstr(line, FELICA_LABEL_AES_KEY_VERSION);
+    if(text && (sscanf(text, FELICA_LABEL_AES_KEY_VERSION "%04hX", key_version) != 1)) {
+        return false;
+    }
+    return felica_load_labeled_bytes_n(line, FELICA_LABEL_AES_KEY, key, FELICA_AES_KEY_SIZE);
+}
+
+// AES side of a System line: "Encryption ID: XX" (or None/Unknown), the System's AES key
+// version and key, the individualisation code and "System status: ...".
+static bool felica_load_system_aes(const char* line, FelicaSystem* system) {
+    memset(&system->aes, 0, sizeof(system->aes));
+    memset(&system->status, 0, sizeof(system->status));
+
+    const char* text = strstr(line, FELICA_LABEL_ENCRYPTION_ID);
+    if(text) {
+        FelicaCardRecord record;
+        if(!felica_card_record_parse(text + strlen(FELICA_LABEL_ENCRYPTION_ID), &record) ||
+           ((record.state == FelicaPollingDataPresent) && (record.length != 1))) {
+            return false;
+        }
+        system->aes.state = record.state;
+        system->aes.encryption_id = record.data[0];
+    }
+    if(!felica_load_aes_node(line, &system->aes.key_version, system->aes.key)) return false;
+    if(!felica_load_labeled_bytes_n(
+           line, FELICA_LABEL_AES_INDIVIDUAL, system->aes.individual_key, FELICA_AES_KEY_SIZE)) {
+        return false;
+    }
+    text = strstr(line, FELICA_LABEL_SYSTEM_STATUS);
+    if(text &&
+       !felica_card_record_parse(text + strlen(FELICA_LABEL_SYSTEM_STATUS), &system->status)) {
+        return false;
+    }
+    return true;
+}
+
+// "XX XX", "None" (the card returns no Request Data) or "Unknown" (never asked).
+static bool felica_polling_data_parse(const char* text, FelicaPollingData* polling_data) {
+    memset(polling_data, 0, sizeof(*polling_data));
+    if(strcmp(text, FELICA_POLLING_DATA_UNKNOWN_TEXT) == 0) {
+        polling_data->state = FelicaPollingDataUnknown;
+        return true;
+    }
+    if(strcmp(text, FELICA_POLLING_DATA_ABSENT_TEXT) == 0) {
+        polling_data->state = FelicaPollingDataAbsent;
+        return true;
+    }
+    if((strlen(text) != 5) || (text[2] != ' ') ||
+       !hex_char_to_uint8(text[0], text[1], &polling_data->data[0]) ||
+       !hex_char_to_uint8(text[3], text[4], &polling_data->data[1])) {
+        return false;
+    }
+    polling_data->state = FelicaPollingDataPresent;
+    return true;
+}
+
+static void felica_polling_data_print(const FelicaPollingData* polling_data, FuriString* str) {
+    switch(polling_data->state) {
+    case FelicaPollingDataPresent:
+        furi_string_printf(str, "%02X %02X", polling_data->data[0], polling_data->data[1]);
+        break;
+    case FelicaPollingDataAbsent:
+        furi_string_set(str, FELICA_POLLING_DATA_ABSENT_TEXT);
+        break;
+    default:
+        furi_string_set(str, FELICA_POLLING_DATA_UNKNOWN_TEXT);
+        break;
+    }
 }
 
 bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
@@ -163,6 +339,31 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
         // Key versions and area end codes appeared in version 3
         const bool has_key_versions = data_format_version >= 3;
 
+        // The Polling communication performance appeared in version 4. Older dumps
+        // leave it unknown, and the listener then falls back to a default.
+        memset(&data->comm_performance, 0, sizeof(data->comm_performance));
+        if(data_format_version >= 4) {
+            if(!flipper_format_read_string(ff, FELICA_POLLING_COMM_PERFORMANCE, str_data_buffer) ||
+               !felica_polling_data_parse(
+                   furi_string_get_cstr(str_data_buffer), &data->comm_performance)) {
+                FURI_LOG_E("Felica", "Missing or invalid " FELICA_POLLING_COMM_PERFORMANCE);
+                data_valid = false;
+                break;
+            }
+        }
+
+        // The answer to Request Specification Version appeared in version 5.
+        memset(&data->spec_version, 0, sizeof(data->spec_version));
+        if(data_format_version >= 5) {
+            if(!flipper_format_read_string(ff, FELICA_SPECIFICATION_VERSION, str_data_buffer) ||
+               !felica_card_record_parse(
+                   furi_string_get_cstr(str_data_buffer), &data->spec_version)) {
+                FURI_LOG_E("Felica", "Missing or invalid " FELICA_SPECIFICATION_VERSION);
+                data_valid = false;
+                break;
+            }
+        }
+
         uint32_t systems_total = 0;
         if(!flipper_format_read_uint32(ff, "System found", &systems_total, 1)) break;
         if(systems_total == 0) break;
@@ -199,66 +400,46 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
             system->system_code_idx = sys_idx;
 
             // Try to read system key (optional, default zeros for backward compat)
-            memset(system->system_key, 0, 8);
-            const char* sys_key_ptr =
-                strstr(furi_string_get_cstr(str_data_buffer), "System key: ");
-            if(sys_key_ptr) {
-                sys_key_ptr += 12;
-                unsigned int b[8] = {0};
-                sscanf(
-                    sys_key_ptr,
-                    "%02X %02X %02X %02X %02X %02X %02X %02X",
-                    &b[0],
-                    &b[1],
-                    &b[2],
-                    &b[3],
-                    &b[4],
-                    &b[5],
-                    &b[6],
-                    &b[7]);
-                for(int ki = 0; ki < 8; ki++) system->system_key[ki] = (uint8_t)b[ki];
+            if(!felica_load_labeled_bytes(
+                   furi_string_get_cstr(str_data_buffer), "System key: ", system->system_key)) {
+                FURI_LOG_E(
+                    "Felica",
+                    "Invalid "
+                    "System key: "
+                    "value");
+                data_valid = false;
+                break;
             }
 
             // Try to read IDi (optional, default zeros for backward compat)
-            memset(system->idi, 0, 8);
-            const char* sys_idi_ptr =
-                strstr(furi_string_get_cstr(str_data_buffer), "IDi: ");
-            if(sys_idi_ptr) {
-                sys_idi_ptr += 5;
-                unsigned int b[8] = {0};
-                sscanf(
-                    sys_idi_ptr,
-                    "%02X %02X %02X %02X %02X %02X %02X %02X",
-                    &b[0],
-                    &b[1],
-                    &b[2],
-                    &b[3],
-                    &b[4],
-                    &b[5],
-                    &b[6],
-                    &b[7]);
-                for(int ki = 0; ki < 8; ki++) system->idi[ki] = (uint8_t)b[ki];
+            if(!felica_load_labeled_bytes(
+                   furi_string_get_cstr(str_data_buffer), "IDi: ", system->idi)) {
+                FURI_LOG_E(
+                    "Felica",
+                    "Invalid "
+                    "IDi: "
+                    "value");
+                data_valid = false;
+                break;
             }
 
             // Try to read PMi (optional, default zeros for backward compat)
-            memset(system->pmi, 0, 8);
-            const char* sys_pmi_ptr =
-                strstr(furi_string_get_cstr(str_data_buffer), "PMi: ");
-            if(sys_pmi_ptr) {
-                sys_pmi_ptr += 5;
-                unsigned int b[8] = {0};
-                sscanf(
-                    sys_pmi_ptr,
-                    "%02X %02X %02X %02X %02X %02X %02X %02X",
-                    &b[0],
-                    &b[1],
-                    &b[2],
-                    &b[3],
-                    &b[4],
-                    &b[5],
-                    &b[6],
-                    &b[7]);
-                for(int ki = 0; ki < 8; ki++) system->pmi[ki] = (uint8_t)b[ki];
+            if(!felica_load_labeled_bytes(
+                   furi_string_get_cstr(str_data_buffer), "PMi: ", system->pmi)) {
+                FURI_LOG_E(
+                    "Felica",
+                    "Invalid "
+                    "PMi: "
+                    "value");
+                data_valid = false;
+                break;
+            }
+
+            // AES side of the System (optional, a System without it has no AES)
+            if(!felica_load_system_aes(furi_string_get_cstr(str_data_buffer), system)) {
+                FURI_LOG_E("Felica", "Invalid AES data of System %02X", sys_idx);
+                data_valid = false;
+                break;
             }
 
             // Areas
@@ -304,24 +485,23 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
                     }
 
                     // Optional area key (default zeros)
-                    memset(area->key, 0, 8);
-                    const char* area_key_ptr =
-                        strstr(furi_string_get_cstr(str_data_buffer), "Key: ");
-                    if(area_key_ptr) {
-                        area_key_ptr += 5;
-                        unsigned int b[8] = {0};
-                        sscanf(
-                            area_key_ptr,
-                            "%02X %02X %02X %02X %02X %02X %02X %02X",
-                            &b[0],
-                            &b[1],
-                            &b[2],
-                            &b[3],
-                            &b[4],
-                            &b[5],
-                            &b[6],
-                            &b[7]);
-                        for(int ki = 0; ki < 8; ki++) area->key[ki] = (uint8_t)b[ki];
+                    if(!felica_load_labeled_bytes(
+                           furi_string_get_cstr(str_data_buffer), "Key: ", area->key)) {
+                        FURI_LOG_E(
+                            "Felica",
+                            "Invalid "
+                            "Key: "
+                            "value");
+                        data_valid = false;
+                        break;
+                    }
+                    if(!felica_load_aes_node(
+                           furi_string_get_cstr(str_data_buffer),
+                           &area->aes_key_version,
+                           area->aes_key)) {
+                        FURI_LOG_E("Felica", "Invalid AES key of Area %03X", i);
+                        data_valid = false;
+                        break;
                     }
                 }
             } while(false);
@@ -366,24 +546,23 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
                     }
 
                     // Optional service key (default zeros)
-                    memset(service->key, 0, 8);
-                    const char* svc_key_ptr =
-                        strstr(furi_string_get_cstr(str_data_buffer), "Key: ");
-                    if(svc_key_ptr) {
-                        svc_key_ptr += 5;
-                        unsigned int b[8] = {0};
-                        sscanf(
-                            svc_key_ptr,
-                            "%02X %02X %02X %02X %02X %02X %02X %02X",
-                            &b[0],
-                            &b[1],
-                            &b[2],
-                            &b[3],
-                            &b[4],
-                            &b[5],
-                            &b[6],
-                            &b[7]);
-                        for(int ki = 0; ki < 8; ki++) service->key[ki] = (uint8_t)b[ki];
+                    if(!felica_load_labeled_bytes(
+                           furi_string_get_cstr(str_data_buffer), "Key: ", service->key)) {
+                        FURI_LOG_E(
+                            "Felica",
+                            "Invalid "
+                            "Key: "
+                            "value");
+                        data_valid = false;
+                        break;
+                    }
+                    if(!felica_load_aes_node(
+                           furi_string_get_cstr(str_data_buffer),
+                           &service->aes_key_version,
+                           service->aes_key)) {
+                        FURI_LOG_E("Felica", "Invalid AES key of Service %03X", i);
+                        data_valid = false;
+                        break;
                     }
                 }
             } while(false);
@@ -397,11 +576,6 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
                     break;
                 if(public_block_count == 0) break;
 
-                FURI_LOG_I(
-                    "Felica",
-                    "PBHEX3 loader active: system=%u blocks=%lu",
-                    sys_idx,
-                    public_block_count);
                 simple_array_init(system->public_blocks, public_block_count);
                 memset(
                     simple_array_get_data(system->public_blocks),
@@ -430,9 +604,10 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
                         break;
                     }
 
-                    // Keep sscanf for extracting the fields, but convert each hex byte
-                    // explicitly. The target libc interprets digit-only values such as
-                    // "13" as decimal even with %X, turning block 13 into block 0D.
+                    // sscanf only splits the fields; each hex byte is converted
+                    // explicitly. The Block index used to be read with %02hhX, which the
+                    // firmware's libc does not convert reliably (indices came back wrong
+                    // and old shadow files hold the result, see the duplicate check).
                     uint8_t service_code_hi = 0;
                     uint8_t service_code_lo = 0;
                     uint8_t block_idx = 0;
@@ -478,19 +653,6 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
                     }
                     if(duplicate) break;
 
-                    // Keep these two boundary entries visible at INFO level while loading.
-                    // They distinguish the fixed hexadecimal parser from the old decimal
-                    // conversion (0E -> 00 and 13 -> 0D) in device logs.
-                    if((sys_idx == 0) && ((i == 0x19) || (i == 0x1E))) {
-                        FURI_LOG_I(
-                            "Felica",
-                            "PBHEX3 load: entry=%04X raw=%s service=%04X block=%02X",
-                            i,
-                            block_idx_text,
-                            public_block->service_code,
-                            public_block->block_idx);
-                    }
-
                     size_t needle = furi_string_search_str(str_data_buffer, "Data: ");
                     if(needle == FURI_STRING_FAILURE) {
                         FURI_LOG_E("Felica", "Missing data in public block entry %04X", i);
@@ -503,15 +665,6 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
                            furi_string_get_cstr(str_data_buffer), public_block->block.data)) {
                         FURI_LOG_E("Felica", "Invalid data in public block entry %04X", i);
                         break;
-                    }
-
-                    if(public_block->service_code == 0x090F && public_block->block_idx >= 0x0D) {
-                        FURI_LOG_D(
-                            "Felica",
-                            "Loaded public block entry=%04X service=%04X block=%02X",
-                            i,
-                            public_block->service_code,
-                            public_block->block_idx);
                     }
 
                     furi_string_reset(str_data_buffer);
@@ -588,6 +741,21 @@ bool felica_save(const FelicaData* data, FlipperFormat* ff) {
 
     case FelicaStandard:
         if(!flipper_format_write_comment_cstr(ff, "Felica Standard specific data")) break;
+        // Request Data of the card's answer to Polling Request Code 02: two bytes,
+        // "None" if the card returns none, "Unknown" if it was never asked
+        felica_polling_data_print(&data->comm_performance, str_data_buffer);
+        if(!flipper_format_write_string(ff, FELICA_POLLING_COMM_PERFORMANCE, str_data_buffer)) {
+            saved = false;
+            break;
+        }
+        // Body of the card's answer to Request Specification Version, "None" if the card
+        // does not know the command, "Unknown" if it was never asked
+        furi_string_reset(str_data_buffer);
+        felica_card_record_print(&data->spec_version, str_data_buffer);
+        if(!flipper_format_write_string(ff, FELICA_SPECIFICATION_VERSION, str_data_buffer)) {
+            saved = false;
+            break;
+        }
         uint32_t systems_count = simple_array_get_count(data->systems);
         if(!flipper_format_write_uint32(ff, "System found", &systems_count, 1)) break;
         for(uint32_t sys_idx = 0; sys_idx < systems_count; sys_idx++) {
@@ -625,6 +793,30 @@ bool felica_save(const FelicaData* data, FlipperFormat* ff) {
                 system->pmi[5],
                 system->pmi[6],
                 system->pmi[7]);
+            // AES side: encryption identifier of Request Service v2 ("None" for a System
+            // without AES), AES System key and its version, individualisation code, and
+            // the body of the answer to Get System Status
+            furi_string_cat(str_data_buffer, " " FELICA_LABEL_ENCRYPTION_ID);
+            const FelicaCardRecord encryption_id = {
+                .state = system->aes.state,
+                .length = 1,
+                .data = {system->aes.encryption_id},
+            };
+            felica_card_record_print(&encryption_id, str_data_buffer);
+            furi_string_cat_printf(
+                str_data_buffer,
+                " | " FELICA_LABEL_AES_KEY_VERSION "%04X |",
+                system->aes.key_version);
+            felica_cat_labeled_bytes(
+                str_data_buffer, FELICA_LABEL_AES_KEY, system->aes.key, FELICA_AES_KEY_SIZE);
+            felica_cat_labeled_bytes(
+                str_data_buffer,
+                FELICA_LABEL_AES_INDIVIDUAL,
+                system->aes.individual_key,
+                FELICA_AES_KEY_SIZE);
+            furi_string_cat(str_data_buffer, " " FELICA_LABEL_SYSTEM_STATUS);
+            felica_card_record_print(&system->status, str_data_buffer);
+            furi_string_cat(str_data_buffer, " |");
             if(!flipper_format_write_string(
                    ff, furi_string_get_cstr(str_key_buffer), str_data_buffer))
                 break;
@@ -662,6 +854,12 @@ bool felica_save(const FelicaData* data, FlipperFormat* ff) {
                         area->key[5],
                         area->key[6],
                         area->key[7]);
+                    furi_string_cat_printf(
+                        str_data_buffer,
+                        " " FELICA_LABEL_AES_KEY_VERSION "%04X |",
+                        area->aes_key_version);
+                    felica_cat_labeled_bytes(
+                        str_data_buffer, FELICA_LABEL_AES_KEY, area->aes_key, FELICA_AES_KEY_SIZE);
                     if(!flipper_format_write_string(
                            ff, furi_string_get_cstr(str_key_buffer), str_data_buffer))
                         break;
@@ -695,6 +893,15 @@ bool felica_save(const FelicaData* data, FlipperFormat* ff) {
                         service->key[5],
                         service->key[6],
                         service->key[7]);
+                    furi_string_cat_printf(
+                        str_data_buffer,
+                        " " FELICA_LABEL_AES_KEY_VERSION "%04X |",
+                        service->aes_key_version);
+                    felica_cat_labeled_bytes(
+                        str_data_buffer,
+                        FELICA_LABEL_AES_KEY,
+                        service->aes_key,
+                        FELICA_AES_KEY_SIZE);
                     if(!flipper_format_write_string(
                            ff, furi_string_get_cstr(str_key_buffer), str_data_buffer))
                         break;
@@ -759,6 +966,12 @@ bool felica_is_equal(const FelicaData* data, const FelicaData* other) {
            memcmp(data->pmm.data, other->pmm.data, sizeof(FelicaPMm)) == 0 &&
            data->blocks_total == other->blocks_total && data->blocks_read == other->blocks_read &&
            memcmp(&data->data, &other->data, sizeof(data->data)) == 0 &&
+           data->comm_performance.state == other->comm_performance.state &&
+           memcmp(
+               data->comm_performance.data,
+               other->comm_performance.data,
+               sizeof(data->comm_performance.data)) == 0 &&
+           memcmp(&data->spec_version, &other->spec_version, sizeof(data->spec_version)) == 0 &&
            simple_array_is_equal(data->systems, other->systems);
 }
 

@@ -20,6 +20,15 @@
 #define FELICA_LISTENER_MODE_2 (2U)
 #define FELICA_LISTENER_MODE_3 (3U)
 
+/* Scheme of the mutual-authentication session the last accepted Authentication1 (DES) or
+ * Authentication1 v2 (AES) opened. Mode 1 and Mode 2 belong to that scheme: the commands
+ * of the other one are not answered until a new Authentication1 of either kind. */
+#define FELICA_LISTENER_AUTH_SCHEME_NONE (0U)
+#define FELICA_LISTENER_AUTH_SCHEME_DES  (1U)
+#define FELICA_LISTENER_AUTH_SCHEME_AES  (2U)
+
+#define FELICA_LISTENER_AES_C3C_SIZE (4U)
+
 /* The System number sits in the upper nibble of IDm byte 0 (unofficial manual §3.4.1), so
  * a card addresses at most 16 Systems through its IDm. */
 #define FELICA_LISTENER_SYSTEM_COUNT_MAX (16U)
@@ -48,18 +57,6 @@ typedef struct FURI_PACKED {
     uint8_t request_code;
     uint8_t time_slot;
 } FelicaListenerPollingHeader;
-
-typedef struct {
-    uint8_t length;
-    uint8_t response_code;
-    FelicaIDm idm;
-    FelicaPMm pmm;
-} FelicaListenerPollingResponseHeader;
-
-typedef struct FURI_PACKED {
-    FelicaListenerPollingResponseHeader header;
-    uint16_t optional_request_data;
-} FelicaListenerPollingResponse;
 
 /** Generic Felica request same for both read and write operations. */
 typedef struct {
@@ -123,8 +120,8 @@ struct FelicaListener {
     // Card mode, FELICA_LISTENER_MODE_*. Change it only through felica_listener_set_mode().
     uint8_t mode;
     // Whether the chip currently answers Polling by itself (ST25R3916 automatic
-    // SENSF_RES). Mirrors the last value programmed by felica_listener_set_mode(), so
-    // the register is only written when it actually changes.
+    // SENSF_RES). Mirrors the last value programmed, so the register is only written
+    // when it actually changes. See felica_listener_chip_answers_polling().
     bool sensf_res_enabled;
     // Index of the currently selected System (via Polling with a specific System
     // Code, or a command addressed to that System's IDm). Real multi-system cards
@@ -146,9 +143,29 @@ struct FelicaListener {
     uint16_t des_comm_counter;
     uint16_t auth_area_codes[16];
     uint8_t auth_area_count;
+    // DES: the Authentication1 Service Code List. AES: the Authentication1 v2 Node Code
+    // List. Either way the list the Block List Elements of secure Read/Write index into.
     uint16_t auth_service_codes[16];
     uint8_t auth_service_count;
     uint8_t auth_system_idx;
+    // FELICA_LISTENER_AUTH_SCHEME_* of the current session.
+    uint8_t auth_scheme;
+
+    // FeliCa Standard AES mutual authentication state (felica_listener_secure_aes.c)
+    uint8_t aes_r1[FELICA_AES_KEY_SIZE];
+    uint8_t aes_r2[FELICA_AES_KEY_SIZE];
+    uint8_t aes_c3c[FELICA_LISTENER_AES_C3C_SIZE];
+    // R2 and challenge 3C for the next Authentication1 v2, drawn off the RF path
+    // together with r2_next.
+    uint8_t aes_r2_next[FELICA_AES_KEY_SIZE];
+    uint8_t aes_c3c_next[FELICA_LISTENER_AES_C3C_SIZE];
+    // Challenge 2B the reader has to present in Authentication2 v2.
+    uint8_t aes_challenge_2b[FELICA_AES_KEY_SIZE];
+    // Session keys derived from R2.
+    uint8_t aes_enc_key[FELICA_AES_KEY_SIZE];
+    uint8_t aes_mac_key[FELICA_AES_KEY_SIZE];
+    // Last transaction number the card sent; the next command's must be above it.
+    uint16_t aes_last_tn;
 
     BitBuffer* tx_buffer;
     BitBuffer* rx_buffer;
@@ -166,15 +183,15 @@ struct FelicaListener {
  */
 void felica_listener_reset(FelicaListener* instance);
 
-/** Set the card mode and update automatic Polling response behavior.
- *
- * The chip answers Polling by itself only in Mode 0: outside Mode 0 a Polling for the
- * current System must go unanswered and a Polling for another System has to reach the
- * listener (unofficial manual §5 (8)(9)). The register is written only when the
- * enabled state changes. */
+/** Set the card mode and update automatic Polling response behavior. */
 void felica_listener_set_mode(FelicaListener* instance, uint8_t mode);
 
-/** Programs the chip's automatic SENSF_RES (on in Mode 0 only) to match instance->mode,
+/** Whether the chip's automatic SENSF_RES should be on in the current state: only for
+ * FeliCa Lite(-S) in Mode 0. A FeliCa Standard dump answers every Polling in software,
+ * because the answer depends on the card (Systems, Request Data) and on the mode. */
+bool felica_listener_chip_answers_polling(const FelicaListener* instance);
+
+/** Programs the chip's automatic SENSF_RES to felica_listener_chip_answers_polling(),
  * writing the register only when the state differs. Mode changes made through
  * felica_listener_reset_mode() rely on this being called later, off the response path. */
 void felica_listener_sync_sensf_res(FelicaListener* instance);
@@ -222,7 +239,8 @@ bool felica_listener_find_system_by_idm(
     const FelicaIDm* idm,
     uint8_t* system_idx);
 
-/** Draws the R2 nonce used by the next Authentication 1 from the hardware RNG.
+/** Draws the nonces used by the next Authentication 1 (R2) and Authentication 1 v2 (R2
+ * and challenge 3C) from the hardware RNG.
  *
  * Must never be called while a command is being answered: the RNG sits behind a
  * hardware semaphore shared with the radio core, so acquiring it can block for an

@@ -4,6 +4,7 @@
  *   felica_listener.c          - dispatch, Polling, mode gating, plain commands
  *   felica_listener_standard.c - file-system model and Read/Write Without Encryption
  *   felica_listener_secure.c   - DES mutual authentication and secure Read/Write
+ *   felica_listener_secure_aes.c - AES mutual authentication (v2) and Read/Write v2
  */
 
 #include "felica_listener_i.h"
@@ -36,8 +37,11 @@ uint8_t felica_std_sf1_for_position(size_t index);
 typedef enum {
     /** Read/Write Without Encryption (06/08): authentication-not-required services only. */
     FelicaStdAccessPlain,
-    /** Secure Read/Write (14/16) inside a mutual-authentication session. */
+    /** Secure Read/Write (14/16) inside a DES mutual-authentication session. */
     FelicaStdAccessSecure,
+    /** Read v2/Write v2 (44/46) inside an AES mutual-authentication session: as the DES
+     * one, except that Write v2 has no key change access mode (unofficial manual §6.22). */
+    FelicaStdAccessSecureAes,
 } FelicaStdAccess;
 
 /** Validates a whole Read Block List and copies the addressed Block Data.
@@ -115,6 +119,8 @@ bool felica_std_parse_block_list(
 
 const FelicaService* felica_std_find_service(const FelicaSystem* system, uint16_t svc_code);
 
+const FelicaArea* felica_std_find_area(const FelicaSystem* system, uint16_t code);
+
 /* ---- Command handlers ---- */
 
 FelicaError felica_listener_command_handler_standard_read(
@@ -138,5 +144,23 @@ FelicaError felica_listener_command_handler_secure_read(
     const FelicaListenerGenericRequest* const generic_request);
 
 FelicaError felica_listener_command_handler_secure_write(
+    FelicaListener* instance,
+    const FelicaListenerGenericRequest* const generic_request);
+
+/* AES (felica_listener_secure_aes.c) */
+
+FelicaError felica_listener_command_handler_auth1_v2(
+    FelicaListener* instance,
+    const FelicaListenerGenericRequest* const generic_request);
+
+FelicaError felica_listener_command_handler_auth2_v2(
+    FelicaListener* instance,
+    const FelicaListenerGenericRequest* const generic_request);
+
+FelicaError felica_listener_command_handler_read_v2(
+    FelicaListener* instance,
+    const FelicaListenerGenericRequest* const generic_request);
+
+FelicaError felica_listener_command_handler_write_v2(
     FelicaListener* instance,
     const FelicaListenerGenericRequest* const generic_request);

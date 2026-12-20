@@ -197,7 +197,13 @@ bool felica_listener_check_block_list_size(
         req->header.code == FELICA_CMD_WRITE_WITHOUT_ENCRYPTION ||
         req->header.code == FELICA_CMD_AUTHENTICATION1 ||
         req->header.code == FELICA_CMD_AUTHENTICATION2 || req->header.code == FELICA_CMD_READ ||
-        req->header.code == FELICA_CMD_WRITE || req->header.code == FELICA_CMD_RESET_MODE)) {
+        req->header.code == FELICA_CMD_WRITE || req->header.code == FELICA_CMD_RESET_MODE ||
+        req->header.code == FELICA_CMD_REQUEST_SERVICE_V2 ||
+        req->header.code == FELICA_CMD_GET_SYSTEM_STATUS ||
+        req->header.code == FELICA_CMD_REQUEST_SPEC_VERSION ||
+        req->header.code == FELICA_CMD_AUTHENTICATION1_V2 ||
+        req->header.code == FELICA_CMD_AUTHENTICATION2_V2 ||
+        req->header.code == FELICA_CMD_READ_V2 || req->header.code == FELICA_CMD_WRITE_V2)) {
         return true;
     }
 
@@ -287,6 +293,8 @@ void felica_listener_refill_r2(FelicaListener* instance) {
     furi_assert(instance);
 
     furi_hal_random_fill_buf(instance->r2_next, sizeof(instance->r2_next));
+    furi_hal_random_fill_buf(instance->aes_r2_next, sizeof(instance->aes_r2_next));
+    furi_hal_random_fill_buf(instance->aes_c3c_next, sizeof(instance->aes_c3c_next));
 }
 
 void felica_listener_set_mode(FelicaListener* instance, uint8_t mode) {
@@ -297,16 +305,28 @@ void felica_listener_set_mode(FelicaListener* instance, uint8_t mode) {
     felica_listener_sync_sensf_res(instance);
 }
 
+bool felica_listener_chip_answers_polling(const FelicaListener* instance) {
+    furi_assert(instance);
+
+    // The ST25R3916 can answer a Polling by itself from 21 fixed bytes: one System Code,
+    // IDm, PMm and one pair of Request Data bytes sent for any non-zero Request Code.
+    // That covers FeliCa Lite(-S), which has one System and never leaves Mode 0.
+    //
+    // A FeliCa Standard card does not fit: it holds several Systems with an IDm each,
+    // returns different Request Data for Request Codes 01 and 02 (and what it returns
+    // differs from card to card), and outside Mode 0 must ignore a Polling for the
+    // current System while still switching on one for another System (unofficial manual
+    // §5 (8)(9)). So for a Standard dump the chip stays quiet in every mode and
+    // felica_listener_process_polling() answers from the dump.
+    return (instance->data->workflow_type != FelicaStandard) &&
+           (instance->mode == FELICA_LISTENER_MODE_0);
+}
+
 void felica_listener_sync_sensf_res(FelicaListener* instance) {
     furi_assert(instance);
 
-    // While the automatic SENSF_RES is on, the ST25R3916 answers a Polling for System 0
-    // (or FFFF) without the listener seeing it. That is right in Mode 0 only: once the
-    // card has left Mode 0 it must not answer a Polling for the current System, and a
-    // Polling for another System has to reach the listener so it can switch
-    // (unofficial manual §5 (8)(9)). Most mode changes keep the same setting (e.g. a
-    // Read Without Encryption confirming Mode 0), so skip the SPI write for those.
-    const bool sensf_res_enabled = (instance->mode == FELICA_LISTENER_MODE_0);
+    // Most mode changes keep the same setting, so skip the SPI write for those.
+    const bool sensf_res_enabled = felica_listener_chip_answers_polling(instance);
     if(instance->sensf_res_enabled != sensf_res_enabled) {
         nfc_felica_listener_set_sensf_res_enabled(instance->nfc, sensf_res_enabled);
         instance->sensf_res_enabled = sensf_res_enabled;
@@ -324,7 +344,15 @@ void felica_listener_clear_auth_session(FelicaListener* instance) {
     memset(instance->r2, 0, sizeof(instance->r2));
     memset(instance->des_user_key, 0, sizeof(instance->des_user_key));
     memset(instance->des_group_key, 0, sizeof(instance->des_group_key));
-    // r2_next is kept: it is the nonce for the next Authentication1, primed in
+    instance->auth_scheme = FELICA_LISTENER_AUTH_SCHEME_NONE;
+    instance->aes_last_tn = 0;
+    memset(instance->aes_r1, 0, sizeof(instance->aes_r1));
+    memset(instance->aes_r2, 0, sizeof(instance->aes_r2));
+    memset(instance->aes_c3c, 0, sizeof(instance->aes_c3c));
+    memset(instance->aes_challenge_2b, 0, sizeof(instance->aes_challenge_2b));
+    memset(instance->aes_enc_key, 0, sizeof(instance->aes_enc_key));
+    memset(instance->aes_mac_key, 0, sizeof(instance->aes_mac_key));
+    // r2_next (and its AES counterparts) is kept: it is the nonce for the next Authentication1, primed in
     // felica_listener_alloc() and refreshed after each Authentication1 response.
     // Drawing a new one here would put the RNG on the RF path (or in Field Off).
 }
@@ -362,7 +390,7 @@ void felica_listener_reset(FelicaListener* instance) {
     memset(instance->auth.session_key.data, 0, FELICA_DATA_BLOCK_SIZE);
 
     // Power loss puts the card in Mode 0 (unofficial manual §5 (2); JIS X 6319-4 §10.2)
-    // on System 0, the System whose IDm the chip announces in its own Polling answers.
+    // on System 0.
     // This runs from the Field Off event on the NFC worker thread: nothing in here may
     // draw from the RNG, which spins on a hardware semaphore shared with the radio core.
     instance->current_system_idx = 0;
