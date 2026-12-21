@@ -5,7 +5,7 @@ Device type: FeliCa
 # UID is common for all formats
 UID: 01 01 07 01 8D 1E 97 00
 # FeliCa specific data
-Data format version: 5
+Data format version: 6
 Manufacture id: 01 01 07 01 8D 1E 97 00
 Manufacture parameter: 01 44 42 45 45 46 9B FF
 IC Type: FeliCa Standard RC-SA20/1

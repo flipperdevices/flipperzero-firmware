@@ -712,8 +712,7 @@ MU_TEST(felica_standard_file_test) {
     const FelicaArea* area = simple_array_cget(system->areas, 0);
     mu_assert(area->code == 0x0000, "area code != 0x0000");
     mu_assert(area->end_code == 0xFFFE, "area end_code != 0xFFFE");
-    // Area 0000 is the system itself, so its key version mirrors the system one
-    mu_assert(area->key_version == 0x0001, "area key_version != 0x0001");
+    mu_assert(area->key_version == 0x0002, "area key_version != 0x0002");
 
     mu_assert(simple_array_get_count(system->services) == 2, "service count != 2");
     const FelicaService* service0 = simple_array_cget(system->services, 0);
@@ -762,6 +761,36 @@ MU_TEST(felica_standard_v2_file_test) {
     nfc_device_free(nfc_device);
 }
 
+// Version 3 files stored the root area key version in the system field, so it is not trusted
+MU_TEST(felica_standard_v3_file_test) {
+    NfcDevice* nfc_device = nfc_device_alloc();
+    mu_assert(
+        nfc_device_load(nfc_device, EXT_PATH("unit_tests/nfc/Felica_Standard_v3.nfc")),
+        "nfc_device_load() failed");
+
+    const FelicaData* data = nfc_device_get_data(nfc_device, NfcProtocolFelica);
+    mu_assert(data->workflow_type == FelicaStandard, "workflow_type != FelicaStandard");
+    mu_assert(simple_array_get_count(data->systems) == 1, "system count != 1");
+
+    const FelicaSystem* system = simple_array_cget(data->systems, 0);
+    mu_assert(system->system_code == 0x0003, "system_code != 0x0003");
+    mu_assert(system->key_version == FELICA_KEY_VERSION_UNKNOWN, "system key_version is known");
+
+    mu_assert(simple_array_get_count(system->areas) == 1, "area count != 1");
+    const FelicaArea* area = simple_array_cget(system->areas, 0);
+    mu_assert(area->code == 0x0000, "area code != 0x0000");
+    mu_assert(area->end_code == 0xFFFE, "area end_code != 0xFFFE");
+    mu_assert(area->key_version == 0x0002, "area key_version != 0x0002");
+
+    mu_assert(simple_array_get_count(system->services) == 2, "service count != 2");
+    const FelicaService* service0 = simple_array_cget(system->services, 0);
+    mu_assert(service0->key_version == 0x0003, "service[0] key_version != 0x0003");
+    const FelicaService* service1 = simple_array_cget(system->services, 1);
+    mu_assert(service1->key_version == 0x0004, "service[1] key_version != 0x0004");
+
+    nfc_device_free(nfc_device);
+}
+
 MU_TEST(felica_standard_read) {
     NfcDeviceData* nfc_device = nfc_device_alloc();
     mu_assert(
@@ -788,6 +817,20 @@ MU_TEST(felica_standard_read) {
 
     const FelicaSystem* system = simple_array_cget(felica_data->systems, 0);
     mu_assert(system->key_version == 0x0001, "system key_version != 0x0001");
+
+    mu_assert(simple_array_get_count(system->areas) == 1, "area count != 1");
+    const FelicaArea* area = simple_array_cget(system->areas, 0);
+    mu_assert(area->code == 0x0000, "area code != 0x0000");
+    mu_assert(area->key_version == 0x0002, "area key_version != 0x0002");
+
+    mu_assert(simple_array_get_count(system->services) == 2, "service count != 2");
+    const FelicaService* service0 = simple_array_cget(system->services, 0);
+    mu_assert(service0->code == 0x0009, "service[0] code != 0x0009");
+    mu_assert(service0->key_version == 0x0003, "service[0] key_version != 0x0003");
+    const FelicaService* service1 = simple_array_cget(system->services, 1);
+    mu_assert(service1->code == 0x000B, "service[1] code != 0x000B");
+    mu_assert(service1->key_version == 0x0004, "service[1] key_version != 0x0004");
+
     mu_assert(simple_array_get_count(system->public_blocks) == 2, "public block count != 2");
 
     const FelicaPublicBlock* pb0 = simple_array_cget(system->public_blocks, 0);
@@ -1375,7 +1418,7 @@ MU_TEST(felica_standard_polling_system_selection) {
     felica_test_bench_free(bench);
 }
 
-// The sample dump in data format version 4: one System holding one random, one purse and
+// The sample dump in data format version 5: one System holding one random, one purse and
 // one cyclic store, each with every overlapping Service code of its access type
 MU_TEST(felica_standard_sample_file_test) {
     NfcDevice* nfc_device = nfc_device_alloc();
@@ -1468,7 +1511,7 @@ MU_TEST(felica_standard_comm_performance_file_test) {
     const FelicaData* loaded = nfc_device_get_data(nfc_device, NfcProtocolFelica);
     mu_assert(
         loaded->comm_performance.state == FelicaPollingDataUnknown,
-        "version 3 file has a communication performance");
+        "version 4 file has a communication performance");
 
     FelicaData* data = felica_alloc();
     felica_copy(data, loaded);
@@ -2362,7 +2405,7 @@ MU_TEST(felica_aes_file_test) {
     }
     nfc_device_free(nfc_device);
 
-    // A file from before data format version 5 has no AES anywhere
+    // A file from before data format version 6 has no AES anywhere
     nfc_device = nfc_device_alloc();
     mu_assert(
         nfc_device_load(nfc_device, EXT_PATH("unit_tests/nfc/Felica_Standard_with_keys.nfc")),
@@ -3341,6 +3384,7 @@ MU_TEST_SUITE(nfc) {
     MU_RUN_TEST(felica_read_auth);
     MU_RUN_TEST(felica_standard_file_test);
     MU_RUN_TEST(felica_standard_v2_file_test);
+    MU_RUN_TEST(felica_standard_v3_file_test);
     MU_RUN_TEST(felica_standard_read);
     MU_RUN_TEST(felica_standard_hex_block_index_load);
     MU_RUN_TEST(felica_standard_duplicate_block_rejected);

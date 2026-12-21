@@ -16,10 +16,11 @@
 //  1 - everything was saved as FeliCa Lite
 //  2 - FeliCa Standard systems/areas/services/public blocks
 //  3 - area end codes and system/area/service key versions
-//  4 - FeliCa Standard: the card's Polling communication performance
-//  5 - FeliCa Standard AES: specification version, and per System the encryption
+//  4 - system key version read from node FFFF instead of area 0000
+//  5 - FeliCa Standard: the card's Polling communication performance
+//  6 - FeliCa Standard AES: specification version, and per System the encryption
 //      identifier, system status and AES key versions and keys of every node
-static const uint32_t felica_data_format_version = 5;
+static const uint32_t felica_data_format_version = 6;
 
 #define FELICA_POLLING_COMM_PERFORMANCE  "Polling communication performance"
 #define FELICA_POLLING_DATA_ABSENT_TEXT  "None"
@@ -201,7 +202,7 @@ static void
 }
 
 // AES key version and key of a node line. Both are optional: a line without them (data
-// format version 4 and older) describes a node with no AES key.
+// format version 5 and older) describes a node with no AES key.
 static bool felica_load_aes_node(const char* line, uint16_t* key_version, uint8_t* key) {
     *key_version = FELICA_KEY_VERSION_UNKNOWN;
     const char* text = strstr(line, FELICA_LABEL_AES_KEY_VERSION);
@@ -320,6 +321,10 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
             uint32_t blocks_read = 0;
             if(!flipper_format_read_uint32(ff, "Blocks total", &blocks_total, 1)) break;
             if(!flipper_format_read_uint32(ff, "Blocks read", &blocks_read, 1)) break;
+            if((blocks_total > FELICA_BLOCKS_TOTAL_COUNT) || (blocks_read > blocks_total)) {
+                parsed = false;
+                break;
+            }
             data->blocks_total = (uint8_t)blocks_total;
             data->blocks_read = (uint8_t)blocks_read;
 
@@ -338,11 +343,12 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
     case FelicaStandard:
         // Key versions and area end codes appeared in version 3
         const bool has_key_versions = data_format_version >= 3;
+        const bool has_system_key_version = data_format_version >= 4;
 
-        // The Polling communication performance appeared in version 4. Older dumps
+        // The Polling communication performance appeared in version 5. Older dumps
         // leave it unknown, and the listener then falls back to a default.
         memset(&data->comm_performance, 0, sizeof(data->comm_performance));
-        if(data_format_version >= 4) {
+        if(data_format_version >= 5) {
             if(!flipper_format_read_string(ff, FELICA_POLLING_COMM_PERFORMANCE, str_data_buffer) ||
                !felica_polling_data_parse(
                    furi_string_get_cstr(str_data_buffer), &data->comm_performance)) {
@@ -352,9 +358,9 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
             }
         }
 
-        // The answer to Request Specification Version appeared in version 5.
+        // The answer to Request Specification Version appeared in version 6.
         memset(&data->spec_version, 0, sizeof(data->spec_version));
-        if(data_format_version >= 5) {
+        if(data_format_version >= 6) {
             if(!flipper_format_read_string(ff, FELICA_SPECIFICATION_VERSION, str_data_buffer) ||
                !felica_card_record_parse(
                    furi_string_get_cstr(str_data_buffer), &data->spec_version)) {
@@ -383,12 +389,16 @@ bool felica_load(FelicaData* data, FlipperFormat* ff, uint32_t version) {
 
             system->key_version = FELICA_KEY_VERSION_UNKNOWN;
             if(has_key_versions) {
+                uint16_t stored_key_version = FELICA_KEY_VERSION_UNKNOWN;
                 if(sscanf(
                        furi_string_get_cstr(str_data_buffer),
                        "%04hX | Key version %04hX |",
                        &system_code,
-                       &system->key_version) != 2) {
+                       &stored_key_version) != 2) {
                     break;
+                }
+                if(has_system_key_version) {
+                    system->key_version = stored_key_version;
                 }
             } else {
                 if(sscanf(furi_string_get_cstr(str_data_buffer), "%04hX", &system_code) != 1) {

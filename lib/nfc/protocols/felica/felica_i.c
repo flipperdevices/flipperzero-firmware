@@ -3,7 +3,7 @@
 void felica_system_init(FelicaSystem* system) {
     system->system_code = 0;
     system->system_code_idx = 0;
-    system->key_version = 0;
+    system->key_version = FELICA_KEY_VERSION_UNKNOWN;
     memset(&system->aes, 0, sizeof(system->aes));
     system->aes.key_version = FELICA_KEY_VERSION_UNKNOWN;
     memset(&system->status, 0, sizeof(system->status));

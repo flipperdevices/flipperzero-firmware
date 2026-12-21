@@ -543,11 +543,11 @@ static bool felica_validate_read_block_list(
     for(uint8_t i = 0; i < request->base.header.block_count; i++) {
         if(item->service_code != 0) {
             response->SF1 = (1 << i);
-            response->SF2 = 0xA3;
+            response->SF2 = FELICA_SF2_ERROR_BLOCK_LIST_SERVICE_ORDER;
             return false;
         } else if(item->access_mode != 0) {
             response->SF1 = (1 << i);
-            response->SF2 = 0xA7;
+            response->SF2 = FELICA_SF2_ERROR_BLOCK_LIST_ACCESS_MODE;
             return false;
         } else if(
             !felica_listener_block_list_item_validate_block_number(item) ||
@@ -555,14 +555,14 @@ static bool felica_validate_read_block_list(
             (felica_block_is_readonly(instance, item->block_number) &&
              request->base.header.service_code != FELICA_SERVICE_RO_ACCESS)) {
             response->SF1 = (1 << i);
-            response->SF2 = 0xA8;
+            response->SF2 = FELICA_SF2_ERROR_BLOCK_NUMBER;
             return false;
         } else if(item->block_number == FELICA_BLOCK_INDEX_MAC) {
             mac_present = true;
         } else if(item->block_number == FELICA_BLOCK_INDEX_MAC_A) {
             if(!instance->rc_written) {
                 response->SF1 = (1 << i);
-                response->SF2 = 0xB2;
+                response->SF2 = FELICA_SF2_ERROR_RC_MAC_WCNT;
                 return false;
             }
             if(!mac_a_present) {
@@ -573,13 +573,13 @@ static bool felica_validate_read_block_list(
             felica_block_requires_auth(instance, request->base.header.code, item->block_number) &&
             !instance->auth.context.auth_status.external) {
             response->SF1 = (1 << i);
-            response->SF2 = 0xB1;
+            response->SF2 = FELICA_SF2_ERROR_AUTHENTICATION_REQUIRED;
             return false;
         }
 
         if(mac_a_present && mac_present) {
             response->SF1 = (1 << mac_a_pos);
-            response->SF2 = 0xB0;
+            response->SF2 = FELICA_SF2_ERROR_MAC_BLOCKS_MIXED;
             return false;
         }
 
@@ -600,28 +600,28 @@ bool felica_listener_validate_read_request_and_set_sf(
     do {
         if(request->base.header.service_num != 0x01) {
             resp_header->SF1 = 0xFF;
-            resp_header->SF2 = 0xA1;
+            resp_header->SF2 = FELICA_SF2_ERROR_SERVICE_COUNT;
             break;
         }
         if((request->base.header.code == FELICA_CMD_READ_WITHOUT_ENCRYPTION) &&
            (request->base.header.block_count < FELICA_LISTENER_READ_BLOCK_COUNT_MIN ||
             request->base.header.block_count > FELICA_LISTENER_READ_BLOCK_COUNT_MAX)) {
             resp_header->SF1 = 0xFF;
-            resp_header->SF2 = 0xA2;
+            resp_header->SF2 = FELICA_SF2_ERROR_BLOCK_COUNT;
             break;
         }
 
         if(request->base.header.service_code != FELICA_SERVICE_RO_ACCESS &&
            request->base.header.service_code != FELICA_SERVICE_RW_ACCESS) {
             resp_header->SF1 = 0x01;
-            resp_header->SF2 = 0xA6;
+            resp_header->SF2 = FELICA_SF2_ERROR_SERVICE_CODE;
             break;
         }
 
         if(!felica_validate_read_block_list(instance, request, resp_header)) break;
 
-        resp_header->SF1 = 0x00;
-        resp_header->SF2 = 0x00;
+        resp_header->SF1 = FELICA_SF1_SUCCESS;
+        resp_header->SF2 = FELICA_SF2_SUCCESS;
         valid = true;
     } while(false);
 
@@ -645,7 +645,7 @@ static bool felica_validate_write_block_list(
         request->base.header.block_count < FELICA_LISTENER_WRITE_BLOCK_COUNT_MIN ||
         request->base.header.block_count > FELICA_LISTENER_WRITE_BLOCK_COUNT_MAX) {
         response->SF1 = 0x02;
-        response->SF2 = 0xB2;
+        response->SF2 = FELICA_SF2_ERROR_RC_MAC_WCNT;
         return false;
     }
 
@@ -655,7 +655,7 @@ static bool felica_validate_write_block_list(
            !felica_block_exists(item->block_number) ||
            ((i == 1) && (item->block_number != FELICA_BLOCK_INDEX_MAC_A))) {
             response->SF1 = (1 << i);
-            response->SF2 = 0xA8;
+            response->SF2 = FELICA_SF2_ERROR_BLOCK_NUMBER;
             return false;
         }
 
@@ -663,17 +663,17 @@ static bool felica_validate_write_block_list(
            (felica_block_requires_mac(instance, item->block_number) && !write_with_mac) ||
            ((i == 0) && (item->block_number == FELICA_BLOCK_INDEX_MAC_A))) {
             response->SF1 = 0x01;
-            response->SF2 = 0xA8;
+            response->SF2 = FELICA_SF2_ERROR_BLOCK_NUMBER;
             return false;
         }
 
         if(item->service_code != 0) {
             response->SF1 = (1 << i);
-            response->SF2 = 0xA3;
+            response->SF2 = FELICA_SF2_ERROR_BLOCK_LIST_SERVICE_ORDER;
             return false;
         } else if(item->access_mode != 0) {
             response->SF1 = (1 << i);
-            response->SF2 = 0xA7;
+            response->SF2 = FELICA_SF2_ERROR_BLOCK_LIST_ACCESS_MODE;
             return false;
         } else if((i == 1) && (item->block_number == FELICA_BLOCK_INDEX_MAC_A)) {
             uint8_t calculated_mac[8];
@@ -688,14 +688,14 @@ static bool felica_validate_write_block_list(
             if(!instance->rc_written || (memcmp(calculated_mac, data->blocks[1].data, 8) != 0) ||
                !felica_wcnt_check_error_boundary(instance->data)) {
                 response->SF1 = 0x02;
-                response->SF2 = 0xB2;
+                response->SF2 = FELICA_SF2_ERROR_RC_MAC_WCNT;
                 return false;
             }
         } else if(
             felica_block_requires_auth(instance, request->base.header.code, item->block_number) &&
             !instance->auth.context.auth_status.external) {
             response->SF1 = 0x01;
-            response->SF2 = 0xB1;
+            response->SF2 = FELICA_SF2_ERROR_AUTHENTICATION_REQUIRED;
             return false;
         }
     }
@@ -716,20 +716,20 @@ bool felica_listener_validate_write_request_and_set_sf(
     do {
         if(request->base.header.service_num != 0x01) {
             response->SF1 = 0xFF;
-            response->SF2 = 0xA1;
+            response->SF2 = FELICA_SF2_ERROR_SERVICE_COUNT;
             break;
         }
 
         if((request->base.header.code == FELICA_CMD_WRITE_WITHOUT_ENCRYPTION) &&
            (request->base.header.block_count < 0x01 || request->base.header.block_count > 0x02)) {
             response->SF1 = 0xFF;
-            response->SF2 = 0xA2;
+            response->SF2 = FELICA_SF2_ERROR_BLOCK_COUNT;
             break;
         }
 
         if(request->base.header.service_code != FELICA_SERVICE_RW_ACCESS) {
             response->SF1 = 0x01;
-            response->SF2 = 0xA6;
+            response->SF2 = FELICA_SF2_ERROR_SERVICE_CODE;
             break;
         }
 
@@ -737,10 +737,10 @@ bool felica_listener_validate_write_request_and_set_sf(
 
         if(felica_wcnt_check_warning_boundary(instance->data)) {
             response->SF1 = 0xFF;
-            response->SF2 = 0x71;
+            response->SF2 = FELICA_SF2_WARNING_REWRITE_LIMIT;
         } else {
-            response->SF1 = 0x00;
-            response->SF2 = 0x00;
+            response->SF1 = FELICA_SF1_SUCCESS;
+            response->SF2 = FELICA_SF2_SUCCESS;
         }
         valid = true;
     } while(false);
