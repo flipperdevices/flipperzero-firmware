@@ -255,6 +255,30 @@ void furi_hal_rtc_set_datetime(DateTime* datetime);
  */
 void furi_hal_rtc_get_datetime(DateTime* datetime);
 
+/** Set RTC rate calibration
+ *
+ * Corrects the frequency error of the 32.768 kHz crystal, which differs from unit to unit, with the
+ * RTC smooth digital calibration. The value is kept in the RTC backup domain together with the
+ * time: it survives reboots and firmware updates.
+ *
+ * If the clock gains S seconds over D days, the correction is -S / (D * 0.0864) ppm.
+ *
+ * @param      ppb   rate correction in parts per billion, positive makes the clock run faster.
+ *                   Rounded to the nearest hardware step (about 954 ppb) within the hardware
+ *                   range of -487.1 to +488.5 ppm.
+ *
+ * @return     true if written, false if the previous write was still pending after 100 ms (the RTC
+ *             clock is stopped)
+ */
+bool furi_hal_rtc_set_calibration(int32_t ppb);
+
+/** Get RTC rate calibration
+ *
+ * @return     rate correction in parts per billion as applied by the hardware, see
+ *             furi_hal_rtc_set_calibration()
+ */
+int32_t furi_hal_rtc_get_calibration(void);
+
 /** Set alarm
  *
  * @param[in]  datetime  The date time to set or NULL if time change is not needed

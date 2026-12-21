@@ -2,6 +2,7 @@
 #include <furi_hal_rtc.h>
 #include <furi_hal_light.h>
 #include <furi_hal_debug.h>
+#include <furi_hal_cortex.h>
 #include <furi_hal_serial_control.h>
 
 #include <stm32wbxx_ll_pwr.h>
@@ -17,6 +18,14 @@
 #define FURI_HAL_RTC_LSE_STARTUP_TIME 300
 
 #define FURI_HAL_RTC_CLOCK_IS_READY() (LL_RCC_LSE_IsReady() && LL_RCC_LSI1_IsReady())
+
+// Smooth calibration adds N = 512 * CALP - CALM RTCCLK pulses to every 2^20 (a 32 s cycle), which
+// changes the RTC rate by N / (2^20 - N)
+#define FURI_HAL_RTC_CALIBRATION_CYCLE      (1 << 20)
+#define FURI_HAL_RTC_CALIBRATION_PULSES_MIN (-511)
+#define FURI_HAL_RTC_CALIBRATION_PULSES_MAX (512)
+// The RTC applies a CALR write within 3 ck_apre cycles (~12 ms) and ignores CALR writes until then
+#define FURI_HAL_RTC_CALIBRATION_TIMEOUT_US (100000)
 
 #define FURI_HAL_RTC_HEADER_MAGIC   0x10F1
 #define FURI_HAL_RTC_HEADER_VERSION 0
@@ -79,6 +88,26 @@ static void furi_hal_rtc_exit_init_mode(void) {
     furi_hal_rtc_sync_shadow();
 }
 
+static bool furi_hal_rtc_write_calibration(uint32_t calr) {
+    FuriHalCortexTimer timer = furi_hal_cortex_timer_get(FURI_HAL_RTC_CALIBRATION_TIMEOUT_US);
+    while(true) {
+        // Read before the flag, so that a caller preempted past the deadline still checks it once more
+        bool expired = furi_hal_cortex_timer_is_expired(timer);
+        FURI_CRITICAL_ENTER();
+        bool pending = LL_RTC_IsActiveFlag_RECALP(RTC);
+        if(!pending) {
+            LL_RTC_DisableWriteProtection(RTC);
+            // One write: LL_RTC_CAL_Set*() would write CALR three times
+            LL_RTC_WriteReg(RTC, CALR, calr);
+            LL_RTC_EnableWriteProtection(RTC);
+        }
+        FURI_CRITICAL_EXIT();
+
+        if(!pending) return true;
+        if(expired) return false;
+    }
+}
+
 static void furi_hal_rtc_reset(void) {
     LL_RCC_ForceBackupDomainReset();
     LL_RCC_ReleaseBackupDomainReset();
@@ -111,6 +140,8 @@ static bool furi_hal_rtc_start_clock_and_switch(void) {
 
 static void furi_hal_rtc_recover(void) {
     DateTime datetime = {0};
+    // The RTC domain reset below clears the calibration too
+    uint32_t calr = LL_RTC_ReadReg(RTC, CALR);
 
     // Handle fixable LSE failure
     if(LL_RCC_LSE_IsCSSDetected()) {
@@ -143,6 +174,10 @@ static void furi_hal_rtc_recover(void) {
     // Set date if it valid
     if(datetime.year != 0) {
         furi_hal_rtc_set_datetime(&datetime);
+    }
+
+    if(calr != 0) {
+        furi_hal_rtc_write_calibration(calr);
     }
 }
 
@@ -446,6 +481,37 @@ void furi_hal_rtc_get_datetime(DateTime* datetime) {
     datetime->month = __LL_RTC_CONVERT_BCD2BIN((date >> 8) & 0xFF);
     datetime->day = __LL_RTC_CONVERT_BCD2BIN((date >> 16) & 0xFF);
     datetime->weekday = __LL_RTC_CONVERT_BCD2BIN((date >> 24) & 0xFF);
+}
+
+static int64_t furi_hal_rtc_divide_rounded(int64_t dividend, int64_t divisor) {
+    return (dividend + (dividend < 0 ? -divisor / 2 : divisor / 2)) / divisor;
+}
+
+bool furi_hal_rtc_set_calibration(int32_t ppb) {
+    furi_check(!FURI_IS_IRQ_MODE());
+
+    // Inverse of the rate formula above. Past +-1000 ppm the pulse count saturates anyway, and
+    // clamping first keeps the divisor positive.
+    ppb = CLAMP(ppb, 1000000, -1000000);
+    int64_t pulses = furi_hal_rtc_divide_rounded(
+        (int64_t)ppb * FURI_HAL_RTC_CALIBRATION_CYCLE, 1000000000LL + ppb);
+    pulses =
+        CLAMP(pulses, FURI_HAL_RTC_CALIBRATION_PULSES_MAX, FURI_HAL_RTC_CALIBRATION_PULSES_MIN);
+
+    // Speeding up takes CALP, which inserts 512 pulses per cycle, and CALM masks the surplus
+    uint32_t calr = pulses > 0 ? (LL_RTC_CALIB_INSERTPULSE_SET | (uint32_t)(512 - pulses)) :
+                                 (uint32_t)-pulses;
+    if(LL_RTC_ReadReg(RTC, CALR) == calr) {
+        return true;
+    }
+    return furi_hal_rtc_write_calibration(calr);
+}
+
+int32_t furi_hal_rtc_get_calibration(void) {
+    uint32_t calr = LL_RTC_ReadReg(RTC, CALR);
+    int32_t pulses = ((calr & RTC_CALR_CALP) ? 512 : 0) - (int32_t)(calr & RTC_CALR_CALM);
+    return furi_hal_rtc_divide_rounded(
+        (int64_t)pulses * 1000000000, FURI_HAL_RTC_CALIBRATION_CYCLE - pulses);
 }
 
 void furi_hal_rtc_set_alarm(const DateTime* datetime, bool enabled) {
