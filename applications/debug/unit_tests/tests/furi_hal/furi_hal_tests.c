@@ -227,9 +227,47 @@ MU_TEST_SUITE(furi_hal_i2c_ext_suite) {
     MU_RUN_TEST(furi_hal_i2c_ext_eeprom);
 }
 
+static int32_t furi_hal_rtc_saved_calibration;
+
+static void furi_hal_rtc_setup(void) {
+    furi_hal_rtc_saved_calibration = furi_hal_rtc_get_calibration();
+}
+
+static void furi_hal_rtc_teardown(void) {
+    // Runs even when an assert ends the test early: put the bench unit back as it was
+    furi_hal_rtc_set_calibration(furi_hal_rtc_saved_calibration);
+}
+
+MU_TEST(furi_hal_rtc_calibration_test) {
+    // Whole steps round-trip exactly, in both directions, written back to back
+    mu_assert(furi_hal_rtc_set_calibration(0), "set 0");
+    mu_assert_int_eq(0, furi_hal_rtc_get_calibration());
+    mu_assert(furi_hal_rtc_set_calibration(-17166), "set -17166"); // 18 pulses masked
+    mu_assert_int_eq(-17166, furi_hal_rtc_get_calibration());
+    mu_assert(furi_hal_rtc_set_calibration(954), "set 954"); // 1 pulse added, needs CALP
+    mu_assert_int_eq(954, furi_hal_rtc_get_calibration());
+    mu_assert(furi_hal_rtc_set_calibration(-1200), "set -1200"); // rounds to the nearest step
+    mu_assert_int_eq(-954, furi_hal_rtc_get_calibration());
+
+    // Out of range values are limited to the hardware range
+    mu_assert(furi_hal_rtc_set_calibration(INT32_MAX), "set max");
+    mu_assert_int_eq(488520, furi_hal_rtc_get_calibration());
+    mu_assert(furi_hal_rtc_set_calibration(INT32_MIN), "set min");
+    mu_assert_int_eq(-487090, furi_hal_rtc_get_calibration());
+
+    mu_assert(furi_hal_rtc_set_calibration(furi_hal_rtc_saved_calibration), "restore");
+    mu_assert_int_eq(furi_hal_rtc_saved_calibration, furi_hal_rtc_get_calibration());
+}
+
+MU_TEST_SUITE(furi_hal_rtc_suite) {
+    MU_SUITE_CONFIGURE(&furi_hal_rtc_setup, &furi_hal_rtc_teardown);
+    MU_RUN_TEST(furi_hal_rtc_calibration_test);
+}
+
 int run_minunit_test_furi_hal(void) {
     MU_RUN_SUITE(furi_hal_i2c_int_suite);
     MU_RUN_SUITE(furi_hal_i2c_ext_suite);
+    MU_RUN_SUITE(furi_hal_rtc_suite);
     return MU_EXIT_CODE;
 }
 

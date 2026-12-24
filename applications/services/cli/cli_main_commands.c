@@ -232,6 +232,40 @@ void cli_command_sysctl_heap_track(PipeSide* pipe, FuriString* args, void* conte
     }
 }
 
+void cli_command_sysctl_rtc_calibration(PipeSide* pipe, FuriString* args, void* context) {
+    UNUSED(pipe);
+    UNUSED(context);
+    if(furi_string_size(args) > 0) {
+        const char* value = furi_string_get_cstr(args);
+        char* end;
+        float ppm = strtof(value, &end);
+        // Written this way round so that NaN is rejected too
+        if(end == value || *end != '\0' || !(ppm >= -487.09f && ppm <= 488.52f)) {
+            cli_print_usage("sysctl rtc_calibration", "[<ppm, -487.09 to 488.52>]", value);
+            printf("\r\nIf the clock gains S seconds over D days, use -S / (D * 0.0864).");
+            return;
+        }
+        if(!furi_hal_rtc_set_calibration((int32_t)lroundf(ppm * 1000.0f))) {
+            printf("RTC did not take the calibration\r\n");
+        }
+    }
+
+    int32_t ppb = furi_hal_rtc_get_calibration();
+    int32_t ms_per_day = (labs(ppb) * 864 + 5000) / 10000;
+    printf(
+        "RTC calibration: %c%ld.%03ld ppm",
+        ppb < 0 ? '-' : '+',
+        labs(ppb) / 1000,
+        labs(ppb) % 1000);
+    if(ppb != 0) {
+        printf(
+            ", %s the clock by %ld.%03ld s/day",
+            ppb < 0 ? "slows" : "speeds up",
+            ms_per_day / 1000,
+            ms_per_day % 1000);
+    }
+}
+
 void cli_command_sysctl_print_usage(void) {
     printf("Usage:\r\n");
     printf("sysctl <cmd> <args>\r\n");
@@ -243,6 +277,7 @@ void cli_command_sysctl_print_usage(void) {
 #else
     printf("\theap_track <none|main>\t - Set heap allocation tracking mode\r\n");
 #endif
+    printf("\trtc_calibration [<ppm>]\t - Show or set the RTC rate correction (+ is faster)\r\n");
 }
 
 void cli_command_sysctl(PipeSide* pipe, FuriString* args, void* context) {
@@ -262,6 +297,11 @@ void cli_command_sysctl(PipeSide* pipe, FuriString* args, void* context) {
 
         if(furi_string_cmp_str(cmd, "heap_track") == 0) {
             cli_command_sysctl_heap_track(pipe, args, context);
+            break;
+        }
+
+        if(furi_string_cmp_str(cmd, "rtc_calibration") == 0) {
+            cli_command_sysctl_rtc_calibration(pipe, args, context);
             break;
         }
 
