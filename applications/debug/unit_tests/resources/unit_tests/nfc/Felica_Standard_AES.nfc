@@ -1,0 +1,100 @@
+Filetype: Flipper NFC device
+Version: 4
+# Device type can be ISO14443-3A, ISO14443-3B, ISO14443-4A, ISO14443-4B, ISO15693-3, FeliCa, NTAG/Ultralight, Mifare Classic, Mifare DESFire, SLIX, ST25TB
+Device type: FeliCa
+# UID is common for all formats
+UID: 01 01 07 01 8D 1E 97 00
+# FeliCa specific data
+Data format version: 6
+Manufacture id: 01 01 07 01 8D 1E 97 00
+Manufacture parameter: 01 44 42 45 45 46 9B FF
+IC Type: FeliCa Standard RC-SA20/1
+
+# Felica Standard specific data
+Polling communication performance: 00 83
+Specification version: 00 00 85 05 00 85 00 00 00 85 00 85 00 85
+System found: 1
+
+
+System 00: 0018 | Key version FFFF | System key: 00 00 00 00 00 00 00 00 | IDi: 00 01 02 03 04 05 06 07 | PMi: 08 09 0A 0B 0C 0D 0E 0F | Encryption ID: 41 | AES key version F012 | AES key: 00 12 34 56 78 9A BC 78 00 12 34 56 78 9A BC 78 | AES individual key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 | System status: 00 02 FF 00 |
+
+Area found: 3
+Area 000: | Code 0000 | End FFFE | Services #000-#018 | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version F123 | AES key: 01 23 45 67 89 AB CD EF 01 23 45 67 89 AB CD EF |
+Area 001: | Code 2000 | End 2FFF | Services #019-#000 | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 5432 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Area 002: | Code 2001 | End 2FFF | Services #019-#01C | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 6543 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+
+Service found: 29
+Service 000: | Code 1008 | Attrib. 08 | Private | Random | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version F001 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 001: | Code 1009 | Attrib. 09 | Public  | Random | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 002: | Code 100A | Attrib. 0A | Private | Random | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0FFE | AES key: FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF |
+Service 003: | Code 100B | Attrib. 0B | Public  | Random | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 004: | Code 100C | Attrib. 0C | Private | Cyclic | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 100D | AES key: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C |
+Service 005: | Code 100D | Attrib. 0D | Public  | Cyclic | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 006: | Code 100E | Attrib. 0E | Private | Cyclic | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 00FF | AES key: 00 00 00 00 12 34 56 78 00 00 00 00 12 34 56 78 |
+Service 007: | Code 100F | Attrib. 0F | Public  | Cyclic | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 008: | Code 1010 | Attrib. 10 | Private | Purse  | Direct     | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version FF00 | AES key: 12 34 56 78 00 00 00 00 12 34 56 78 00 00 00 00 |
+Service 009: | Code 1011 | Attrib. 11 | Public  | Purse  | Direct     | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 00A: | Code 1012 | Attrib. 12 | Private | Purse  | Cashback   | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1013 | AES key: 10 12 10 12 10 12 10 12 10 12 10 12 10 12 10 12 |
+Service 00B: | Code 1013 | Attrib. 13 | Public  | Purse  | Cashback   | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 00C: | Code 1014 | Attrib. 14 | Private | Purse  | Decrement  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1015 | AES key: 10 14 10 14 10 14 10 14 10 14 10 14 10 14 10 14 |
+Service 00D: | Code 1015 | Attrib. 15 | Public  | Purse  | Decrement  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 00E: | Code 1016 | Attrib. 16 | Private | Purse  | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1017 | AES key: 10 16 10 16 10 16 10 16 10 16 10 16 10 16 10 16 |
+Service 00F: | Code 1017 | Attrib. 17 | Public  | Purse  | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 010: | Code 1108 | Attrib. 08 | Private | Random | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1109 | AES key: 11 08 11 08 11 08 11 08 11 08 11 08 11 08 11 08 |
+Service 011: | Code 110A | Attrib. 0A | Private | Random | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 110B | AES key: 11 0A 11 0A 11 0A 11 0A 11 0A 11 0A 11 0A 11 0A |
+Service 012: | Code 110C | Attrib. 0C | Private | Cyclic | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 110D | AES key: 11 0C 11 0C 11 0C 11 0C 11 0C 11 0C 11 0C 11 0C |
+Service 013: | Code 110E | Attrib. 0E | Private | Cyclic | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 110F | AES key: 11 0E 11 0E 11 0E 11 0E 11 0E 11 0E 11 0E 11 0E |
+Service 014: | Code 1110 | Attrib. 10 | Private | Purse  | Direct     | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1111 | AES key: 11 10 11 10 11 10 11 10 11 10 11 10 11 10 11 10 |
+Service 015: | Code 1112 | Attrib. 12 | Private | Purse  | Cashback   | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1113 | AES key: 11 12 11 12 11 12 11 12 11 12 11 12 11 12 11 12 |
+Service 016: | Code 1114 | Attrib. 14 | Private | Purse  | Decrement  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1115 | AES key: 11 14 11 14 11 14 11 14 11 14 11 14 11 14 11 14 |
+Service 017: | Code 1116 | Attrib. 16 | Private | Purse  | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 1117 | AES key: 11 16 11 16 11 16 11 16 11 16 11 16 11 16 11 16 |
+Service 018: | Code 1209 | Attrib. 09 | Public  | Random | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 019: | Code 2008 | Attrib. 08 | Private | Random | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 8002 | AES key: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Service 01A: | Code 2009 | Attrib. 09 | Public  | Random | Read/Write | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Service 01B: | Code 200A | Attrib. 0A | Private | Random | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version A002 | AES key: 20 0A 20 0A 20 0A 20 0A 20 0A 20 0A 20 0A 20 0A |
+Service 01C: | Code 200B | Attrib. 0B | Public  | Random | Read Only  | Key version FFFF | Key: 00 00 00 00 00 00 00 00 | AES key version 0000 | AES key: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+
+Public blocks read: 43
+Block 0000: | Service code 1009 | Block index 00 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0001: | Service code 1009 | Block index 01 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0002: | Service code 1009 | Block index 02 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0003: | Service code 1009 | Block index 03 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0004: | Service code 1009 | Block index 04 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0005: | Service code 1009 | Block index 05 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0006: | Service code 1009 | Block index 06 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0007: | Service code 1009 | Block index 07 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0008: | Service code 1009 | Block index 08 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 0009: | Service code 1009 | Block index 09 | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 000A: | Service code 1009 | Block index 0A | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 000B: | Service code 1009 | Block index 0B | Data: 10 08 10 08 10 08 10 08 10 08 10 08 10 08 10 08 |
+Block 000C: | Service code 100D | Block index 00 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 09 |
+Block 000D: | Service code 100D | Block index 01 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 08 |
+Block 000E: | Service code 100D | Block index 02 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 07 |
+Block 000F: | Service code 100D | Block index 03 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 06 |
+Block 0010: | Service code 100D | Block index 04 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 05 |
+Block 0011: | Service code 100D | Block index 05 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 04 |
+Block 0012: | Service code 100D | Block index 06 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 03 |
+Block 0013: | Service code 100D | Block index 07 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 02 |
+Block 0014: | Service code 100D | Block index 08 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 01 |
+Block 0015: | Service code 100D | Block index 09 | Data: 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 10 0C 00 00 |
+Block 0016: | Service code 1011 | Block index 00 | Data: 10 27 00 00 00 00 00 00 00 00 00 00 00 00 00 01 |
+Block 0017: | Service code 1209 | Block index 00 | Data: 12 09 12 09 12 09 12 09 12 09 12 09 12 09 12 09 |
+Block 0018: | Service code 1209 | Block index 01 | Data: 12 09 12 09 12 09 12 09 12 09 12 09 12 09 12 09 |
+Block 0019: | Service code 1209 | Block index 02 | Data: 12 09 12 09 12 09 12 09 12 09 12 09 12 09 12 09 |
+Block 001A: | Service code 1209 | Block index 03 | Data: 12 09 12 09 12 09 12 09 12 09 12 09 12 09 12 09 |
+Block 001B: | Service code 1209 | Block index 04 | Data: 12 09 12 09 12 09 12 09 12 09 12 09 12 09 12 09 |
+Block 001C: | Service code 1209 | Block index 05 | Data: 12 09 12 09 12 09 12 09 12 09 12 09 12 09 12 09 |
+Block 001D: | Service code 1209 | Block index 06 | Data: 12 09 12 09 12 09 12 09 12 09 12 09 12 09 12 09 |
+Block 001E: | Service code 1209 | Block index 07 | Data: 12 09 12 09 12 09 12 09 12 09 12 09 12 09 12 09 |
+Block 001F: | Service code 2009 | Block index 00 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0020: | Service code 2009 | Block index 01 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0021: | Service code 2009 | Block index 02 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0022: | Service code 2009 | Block index 03 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0023: | Service code 2009 | Block index 04 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0024: | Service code 2009 | Block index 05 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0025: | Service code 2009 | Block index 06 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0026: | Service code 2009 | Block index 07 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0027: | Service code 2009 | Block index 08 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0028: | Service code 2009 | Block index 09 | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 0029: | Service code 2009 | Block index 0A | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |
+Block 002A: | Service code 2009 | Block index 0B | Data: 20 08 20 08 20 08 20 08 20 08 20 08 20 08 20 08 |

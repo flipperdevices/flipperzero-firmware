@@ -1,6 +1,10 @@
 #include <update_util/resources/manifest.h>
 #include <nfc/protocols/slix/slix_i.h>
 #include <nfc/protocols/iso15693_3/iso15693_3_poller_i.h>
+extern "C" {
+#include <nfc/protocols/felica/felica_listener_defs.h>
+#include <nfc/protocols/felica/felica_listener_i.h>
+}
 #include <FreeRTOS.h>
 #include <FreeRTOS-Kernel/include/queue.h>
 #include <task.h>
@@ -19,6 +23,9 @@ static constexpr auto unit_tests_api_table = sort(create_array_t<sym_entry>(
     API_METHOD(resource_manifest_reader_previous, ResourceManifestEntry*, (ResourceManifestReader*)),
     API_METHOD(slix_process_iso15693_3_error, SlixError, (Iso15693_3Error)),
     API_METHOD(iso15693_3_poller_get_data, const Iso15693_3Data*, (Iso15693_3Poller*)),
+    API_METHOD(felica_listener_set_mode, void, (FelicaListener*, uint8_t)),
+    API_METHOD(felica_listener_chip_answers_polling, bool, (const FelicaListener*)),
+    API_METHOD(nfc_felica_listener_set_sensf_res_enabled, NfcError, (Nfc*, bool)),
     API_METHOD(rpc_system_storage_get_error, PB_CommandStatus, (FS_Error)),
     API_METHOD(xQueueSemaphoreTake, BaseType_t, (QueueHandle_t, TickType_t)),
     API_METHOD(
@@ -52,6 +59,7 @@ static constexpr auto unit_tests_api_table = sort(create_array_t<sym_entry>(
          mjs_val_t* source,
          size_t n_c_vals,
          ...)),
+    API_VARIABLE(nfc_listener_felica, const NfcListenerBase),
     API_METHOD(cli_shell_line_alloc, CliShellLine*, (CliShell*)),
     API_METHOD(cli_shell_line_free, void, (CliShellLine*)),
     API_METHOD(cli_shell_line_get_editing, FuriString*, (CliShellLine*)),

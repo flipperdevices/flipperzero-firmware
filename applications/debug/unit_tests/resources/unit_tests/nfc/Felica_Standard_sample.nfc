@@ -1,0 +1,44 @@
+Filetype: Flipper NFC device
+Version: 4
+# Device type can be ISO14443-3A, ISO14443-3B, ISO14443-4A, ISO14443-4B, ISO15693-3, FeliCa, NTAG/Ultralight, Mifare Classic, Mifare DESFire, SLIX, ST25TB
+Device type: FeliCa
+# UID is common for all formats
+UID: 01 01 12 34 56 78 9A BC
+# FeliCa specific data
+Data format version: 5
+Manufacture id: 01 01 12 34 56 78 9A BC
+Manufacture parameter: 0B 0B 08 20 20 20 FF FF
+IC Type: FeliCa Standard RC-S9X4, Japan Transit IC
+
+# Felica Standard specific data
+Polling communication performance: 00 83
+System found: 1
+
+
+System 00: 0003 | Key version 0001 | System key: 01 23 45 67 89 AB CD EF | IDi: 02 46 8A CE 13 57 9B DF | PMi: 0F 1E 2D 3C 4B 5A 69 78 |
+
+Area found: 1
+Area 000: | Code 0000 | End FFFE | Services #000-#00F | Key version 0001 | Key: FE DC BA 98 76 54 32 10 |
+
+Service found: 16
+Service 000: | Code 1008 | Attrib. 08 | Private | Random | Read/Write | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 001: | Code 1009 | Attrib. 09 | Public  | Random | Read/Write | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 002: | Code 100A | Attrib. 0A | Private | Random | Read Only  | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 003: | Code 100B | Attrib. 0B | Public  | Random | Read Only  | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 004: | Code 2010 | Attrib. 10 | Private | Purse  | Direct     | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 005: | Code 2011 | Attrib. 11 | Public  | Purse  | Direct     | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 006: | Code 2012 | Attrib. 12 | Private | Purse  | Cashback   | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 007: | Code 2013 | Attrib. 13 | Public  | Purse  | Cashback   | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 008: | Code 2014 | Attrib. 14 | Private | Purse  | Decrement  | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 009: | Code 2015 | Attrib. 15 | Public  | Purse  | Decrement  | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 00A: | Code 2016 | Attrib. 16 | Private | Purse  | Read Only  | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 00B: | Code 2017 | Attrib. 17 | Public  | Purse  | Read Only  | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 00C: | Code 204C | Attrib. 0C | Private | Cyclic | Read/Write | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 00D: | Code 204D | Attrib. 0D | Public  | Cyclic | Read/Write | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 00E: | Code 204E | Attrib. 0E | Private | Cyclic | Read Only  | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+Service 00F: | Code 204F | Attrib. 0F | Public  | Cyclic | Read Only  | Key version 0001 | Key: 11 22 33 44 55 66 77 88 |
+
+Public blocks read: 3
+Block 0000: | Service code 100B | Block index 00 | Data: 5A 5A 5A 5A 5A 5A 5A 5A 5A 5A 5A 5A 5A 5A 5A 5A |
+Block 0001: | Service code 2017 | Block index 00 | Data: E8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |
+Block 0002: | Service code 204F | Block index 00 | Data: C0 C0 C0 C0 C0 C0 C0 C0 C0 C0 C0 C0 C0 C0 C0 C0 |

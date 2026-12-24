@@ -1088,6 +1088,10 @@ Function,+,felica_copy,void,"FelicaData*, const FelicaData*"
 Function,+,felica_crc_append,void,BitBuffer*
 Function,+,felica_crc_check,_Bool,const BitBuffer*
 Function,+,felica_crc_trim,void,BitBuffer*
+Function,+,felica_des_derive_group_service_key,void,"const FelicaSystem*, const uint16_t*, uint8_t, uint8_t*"
+Function,+,felica_des_derive_user_service_key,void,"const uint8_t*, const FelicaSystem*, const uint16_t*, uint8_t, uint8_t*"
+Function,+,felica_des_ecb_decrypt,void,"const uint8_t*, const uint8_t*, uint8_t*"
+Function,+,felica_des_ecb_encrypt,void,"const uint8_t*, const uint8_t*, uint8_t*"
 Function,+,felica_free,void,FelicaData*
 Function,+,felica_get_base_data,FelicaData*,const FelicaData*
 Function,+,felica_get_device_name,const char*,"const FelicaData*, NfcDeviceNameType"

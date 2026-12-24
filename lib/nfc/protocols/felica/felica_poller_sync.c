@@ -34,6 +34,9 @@ NfcCommand felica_poller_read_callback(NfcGenericEvent event, void* context) {
             felica_event->data->auth_context->card_key.data,
             poller_context->auth_ctx.card_key.data,
             FELICA_DATA_BLOCK_SIZE);
+        // The read only starts here. Reporting it complete would let the caller request
+        // a stop, which takes effect as soon as a command of the read goes unanswered.
+        return NfcCommandContinue;
     }
 
     furi_thread_flags_set(poller_context->thread_id, FELICA_POLLER_FLAG_COMMAND_COMPLETE);

@@ -1,6 +1,8 @@
 #include "felica_listener_i.h"
 
 #include <nfc/helpers/felica_crc.h>
+#include <nfc/helpers/felica_log.h>
+#include <furi_hal_random.h>
 
 #define FELICA_WCNT_MC2_FF_MAX_VALUE           (0x00FFFFFFU)
 #define FELICA_WCNT_MC2_00_MAX_VALUE           (0x00FFFE00U)
@@ -180,17 +182,28 @@ bool felica_listener_check_block_list_size(
     furi_assert(instance);
     furi_assert(req);
 
-    if(req->header.code == FELICA_CMD_REQUEST_SYSTEM_CODE ||
+    if(req->header.code == FELICA_CMD_POLLING ||
+       req->header.code == FELICA_CMD_REQUEST_SYSTEM_CODE ||
        req->header.code == FELICA_CMD_LIST_SERVICE_CODE ||
        req->header.code == FELICA_CMD_REQUEST_SERVICE ||
        req->header.code == FELICA_CMD_REQUEST_RESPONSE) {
         return true;
     }
 
-    // Standard mode uses multi-service packet format; parsing done in command handlers
+    // Standard mode: these commands are not Lite block lists. Their lengths are checked
+    // by the dispatcher (fixed-size commands) or by their handlers.
     if(instance->data->workflow_type == FelicaStandard &&
        (req->header.code == FELICA_CMD_READ_WITHOUT_ENCRYPTION ||
-        req->header.code == FELICA_CMD_WRITE_WITHOUT_ENCRYPTION)) {
+        req->header.code == FELICA_CMD_WRITE_WITHOUT_ENCRYPTION ||
+        req->header.code == FELICA_CMD_AUTHENTICATION1 ||
+        req->header.code == FELICA_CMD_AUTHENTICATION2 || req->header.code == FELICA_CMD_READ ||
+        req->header.code == FELICA_CMD_WRITE || req->header.code == FELICA_CMD_RESET_MODE ||
+        req->header.code == FELICA_CMD_REQUEST_SERVICE_V2 ||
+        req->header.code == FELICA_CMD_GET_SYSTEM_STATUS ||
+        req->header.code == FELICA_CMD_REQUEST_SPEC_VERSION ||
+        req->header.code == FELICA_CMD_AUTHENTICATION1_V2 ||
+        req->header.code == FELICA_CMD_AUTHENTICATION2_V2 ||
+        req->header.code == FELICA_CMD_READ_V2 || req->header.code == FELICA_CMD_WRITE_V2)) {
         return true;
     }
 
@@ -212,9 +225,9 @@ bool felica_listener_check_block_list_size(
     return valid;
 }
 
-static FelicaIDm
-    felica_listener_get_system_idm(const FelicaListener* instance, uint32_t system_idx) {
+FelicaIDm felica_listener_get_system_idm(const FelicaListener* instance, uint8_t system_idx) {
     furi_assert(instance);
+    furi_assert(system_idx < FELICA_LISTENER_SYSTEM_COUNT_MAX);
 
     FelicaIDm idm = instance->data->idm;
     // System 0 uses the card's base IDm untouched - only non-zero System indices get
@@ -234,37 +247,155 @@ FelicaIDm felica_listener_get_current_idm(const FelicaListener* instance) {
     return felica_listener_get_system_idm(instance, instance->current_system_idx);
 }
 
-bool felica_listener_select_system_by_idm(FelicaListener* instance, const FelicaIDm* request_idm) {
+bool felica_listener_check_idm(const FelicaListener* instance, const FelicaIDm* request_idm) {
     furi_assert(instance);
     furi_assert(request_idm);
 
     const FelicaIDm idm = felica_listener_get_current_idm(instance);
-    if(memcmp(idm.data, request_idm->data, sizeof(idm.data)) == 0) return true;
+    return memcmp(idm.data, request_idm->data, 8) == 0;
+}
 
-    if(instance->data->workflow_type != FelicaStandard) return false;
+bool felica_listener_find_system_by_idm(
+    const FelicaListener* instance,
+    const FelicaIDm* idm,
+    uint8_t* system_idx) {
+    furi_assert(instance);
+    furi_assert(idm);
+    furi_assert(system_idx);
 
+    // Only FeliCa Standard dumps hold several Systems. Lite(-S) keeps answering to the
+    // IDm of the current System alone, as it always has.
+    if(instance->data->workflow_type != FelicaStandard) {
+        if(!felica_listener_check_idm(instance, idm)) return false;
+        *system_idx = instance->current_system_idx;
+        return true;
+    }
+
+    // Each System has its own IDm (unofficial manual §3.4.1). Compare from System 0
+    // upward so a base IDm whose upper nibble is already set resolves to System 0.
+    // A Standard dump without any System still has the base IDm of System 0.
     uint32_t system_count = simple_array_get_count(instance->data->systems);
+    if(system_count == 0) system_count = 1;
+    if(system_count > FELICA_LISTENER_SYSTEM_COUNT_MAX) {
+        system_count = FELICA_LISTENER_SYSTEM_COUNT_MAX;
+    }
     for(uint32_t i = 0; i < system_count; i++) {
-        const FelicaIDm system_idm = felica_listener_get_system_idm(instance, i);
-        if(memcmp(system_idm.data, request_idm->data, sizeof(system_idm.data)) == 0) {
-            instance->current_system_idx = i;
+        const FelicaIDm system_idm = felica_listener_get_system_idm(instance, (uint8_t)i);
+        if(memcmp(system_idm.data, idm->data, sizeof(system_idm.data)) == 0) {
+            *system_idx = (uint8_t)i;
             return true;
         }
     }
-
     return false;
+}
+
+void felica_listener_refill_r2(FelicaListener* instance) {
+    furi_assert(instance);
+
+    furi_hal_random_fill_buf(instance->r2_next, sizeof(instance->r2_next));
+    furi_hal_random_fill_buf(instance->aes_r2_next, sizeof(instance->aes_r2_next));
+    furi_hal_random_fill_buf(instance->aes_c3c_next, sizeof(instance->aes_c3c_next));
+}
+
+void felica_listener_set_mode(FelicaListener* instance, uint8_t mode) {
+    furi_assert(instance);
+    furi_assert(mode <= FELICA_LISTENER_MODE_3);
+
+    instance->mode = mode;
+    felica_listener_sync_sensf_res(instance);
+}
+
+bool felica_listener_chip_answers_polling(const FelicaListener* instance) {
+    furi_assert(instance);
+
+    // The ST25R3916 can answer a Polling by itself from 21 fixed bytes: one System Code,
+    // IDm, PMm and one pair of Request Data bytes sent for any non-zero Request Code.
+    // That covers FeliCa Lite(-S), which has one System and never leaves Mode 0.
+    //
+    // A FeliCa Standard card does not fit: it holds several Systems with an IDm each,
+    // returns different Request Data for Request Codes 01 and 02 (and what it returns
+    // differs from card to card), and outside Mode 0 must ignore a Polling for the
+    // current System while still switching on one for another System (unofficial manual
+    // §5 (8)(9)). So for a Standard dump the chip stays quiet in every mode and
+    // felica_listener_process_polling() answers from the dump.
+    return (instance->data->workflow_type != FelicaStandard) &&
+           (instance->mode == FELICA_LISTENER_MODE_0);
+}
+
+void felica_listener_sync_sensf_res(FelicaListener* instance) {
+    furi_assert(instance);
+
+    // Most mode changes keep the same setting, so skip the SPI write for those.
+    const bool sensf_res_enabled = felica_listener_chip_answers_polling(instance);
+    if(instance->sensf_res_enabled != sensf_res_enabled) {
+        nfc_felica_listener_set_sensf_res_enabled(instance->nfc, sensf_res_enabled);
+        instance->sensf_res_enabled = sensf_res_enabled;
+    }
+}
+
+void felica_listener_clear_auth_session(FelicaListener* instance) {
+    furi_assert(instance);
+
+    instance->des_comm_counter = 0;
+    instance->auth_area_count = 0;
+    instance->auth_service_count = 0;
+    instance->auth_system_idx = 0;
+    memset(instance->r1, 0, sizeof(instance->r1));
+    memset(instance->r2, 0, sizeof(instance->r2));
+    memset(instance->des_user_key, 0, sizeof(instance->des_user_key));
+    memset(instance->des_group_key, 0, sizeof(instance->des_group_key));
+    instance->auth_scheme = FELICA_LISTENER_AUTH_SCHEME_NONE;
+    instance->aes_last_tn = 0;
+    memset(instance->aes_r1, 0, sizeof(instance->aes_r1));
+    memset(instance->aes_r2, 0, sizeof(instance->aes_r2));
+    memset(instance->aes_c3c, 0, sizeof(instance->aes_c3c));
+    memset(instance->aes_challenge_2b, 0, sizeof(instance->aes_challenge_2b));
+    memset(instance->aes_enc_key, 0, sizeof(instance->aes_enc_key));
+    memset(instance->aes_mac_key, 0, sizeof(instance->aes_mac_key));
+    // r2_next (and its AES counterparts) is kept: it is the nonce for the next Authentication1, primed in
+    // felica_listener_alloc() and refreshed after each Authentication1 response.
+    // Drawing a new one here would put the RNG on the RF path (or in Field Off).
+}
+
+void felica_listener_reset_mode(FelicaListener* instance) {
+    furi_assert(instance);
+
+    felica_listener_clear_auth_session(instance);
+    // Deferred: the chip follows at felica_listener_sync_sensf_res(), which the frame
+    // loop calls once any response is out.
+    instance->mode = FELICA_LISTENER_MODE_0;
+}
+
+bool felica_listener_select_system(FelicaListener* instance, uint8_t system_idx) {
+    furi_assert(instance);
+
+    if(system_idx == instance->current_system_idx) return false;
+
+    // "現在操作されているシステムが切り替わりMode0にリセットされます" - switching the
+    // System resets the card to Mode 0 (unofficial manual §4.1.6). The session belongs
+    // to the System it was opened on, so it ends here too.
+    instance->current_system_idx = system_idx;
+    felica_listener_reset_mode(instance);
+    return true;
 }
 
 void felica_listener_reset(FelicaListener* instance) {
     furi_assert(instance);
 
+    // FeliCa Lite(-S) authentication state.
     instance->auth.context.auth_status.internal = false;
     instance->auth.context.auth_status.external = false;
     instance->data->data.fs.state.data[0] = 0;
     instance->rc_written = false;
-    instance->mode = 0;
-    instance->current_system_idx = 0;
     memset(instance->auth.session_key.data, 0, FELICA_DATA_BLOCK_SIZE);
+
+    // Power loss puts the card in Mode 0 (unofficial manual §5 (2); JIS X 6319-4 §10.2)
+    // on System 0.
+    // This runs from the Field Off event on the NFC worker thread: nothing in here may
+    // draw from the RNG, which spins on a hardware semaphore shared with the radio core.
+    instance->current_system_idx = 0;
+    felica_listener_reset_mode(instance);
+    felica_listener_sync_sensf_res(instance);
 
     memcpy(instance->data->data.fs.mc.data, instance->mc_shadow.data, FELICA_DATA_BLOCK_SIZE);
 
@@ -701,6 +832,9 @@ static void felica_handler_write_state_block(
     const uint8_t block_number,
     const FelicaBlockData* data_block) {
     felica_handler_write_block(instance, block_number, data_block);
+    // The STATE block records FeliCa Lite-S external authentication. It is not a card
+    // mode: a Lite-S card keeps answering Polling (and the chip keeps answering it by
+    // itself) after authenticating, so the mode stays as it is.
     bool state = instance->data->data.fs.state.data[0] == 0x01;
     instance->auth.context.auth_status.external = state;
     instance->auth.context.auth_status.internal = state;
@@ -761,12 +895,21 @@ FelicaError
 
     felica_crc_append(instance->tx_buffer);
 
+    // Log the frame as it goes on the wire, CRC included, so the trace can be
+    // compared byte for byte against a reader-side capture. This only formats the
+    // line and hands it to the writer thread, so it stays off the response deadline.
+    felica_log_frame(
+        FelicaLogDirectionTx,
+        bit_buffer_get_data(instance->tx_buffer),
+        bit_buffer_get_size_bytes(instance->tx_buffer));
+
     FelicaError ret = FelicaErrorNone;
 
     do {
         NfcError error = nfc_listener_tx(instance->nfc, instance->tx_buffer);
         if(error != NfcErrorNone) {
             ret = felica_listener_process_error(error);
+            felica_log_error("Tx failed: NfcError %d", error);
             break;
         }
     } while(false);
