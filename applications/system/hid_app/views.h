@@ -1,6 +1,7 @@
 typedef enum {
     HidViewSubmenu,
     HidViewKeynote,
+    HidViewAndroidTv,
     HidViewKeyboard,
     HidViewMedia,
     HidViewMouse,
