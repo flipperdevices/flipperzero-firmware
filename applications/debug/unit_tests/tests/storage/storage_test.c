@@ -1,6 +1,7 @@
 #include "../test.h" // IWYU pragma: keep
 #include <furi.h>
 #include <storage/storage.h>
+#include <furi_hal_rtc.h>
 
 // DO NOT USE THIS IN PRODUCTION CODE
 // This is a hack to access internal storage functions and definitions
@@ -259,10 +260,60 @@ MU_TEST(storage_dir_exists_test) {
     furi_record_close(RECORD_STORAGE);
 }
 
+#define STORAGE_MTIME_FILE UNIT_TESTS_PATH("mtime.test")
+#define STORAGE_MTIME_DIR  UNIT_TESTS_PATH("mtime_dir")
+
+MU_TEST(storage_mtime) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    storage_simply_mkdir(storage, EXT_PATH(".tmp/unit_tests"));
+    storage_simply_remove(storage, STORAGE_MTIME_FILE);
+    storage_simply_remove(storage, STORAGE_MTIME_DIR);
+
+    // FAT keeps 2 s steps, rounded down
+    uint32_t before = furi_hal_rtc_get_timestamp() & ~1U;
+    mu_assert(storage_file_create(storage, STORAGE_MTIME_FILE, "mtime"), "create file");
+    mu_assert(storage_simply_mkdir(storage, STORAGE_MTIME_DIR), "create dir");
+    uint32_t after = furi_hal_rtc_get_timestamp();
+
+    FileInfo file_info = {0};
+    mu_assert_int_eq(FSE_OK, storage_common_stat(storage, STORAGE_MTIME_FILE, &file_info));
+    mu_assert(file_info.mtime >= before && file_info.mtime <= after, "file mtime");
+
+    FileInfo dir_info = {0};
+    mu_assert_int_eq(FSE_OK, storage_common_stat(storage, STORAGE_MTIME_DIR, &dir_info));
+    mu_assert(dir_info.mtime >= before && dir_info.mtime <= after, "dir mtime");
+
+    // A directory listing reports the same time as stat
+    File* dir = storage_file_alloc(storage);
+    mu_assert(storage_dir_open(dir, EXT_PATH(".tmp/unit_tests")), "open dir");
+    FileInfo entry_info = {0};
+    char name[32];
+    bool found = false;
+    while(!found && storage_dir_read(dir, &entry_info, name, sizeof(name))) {
+        found = strcmp(name, "mtime.test") == 0;
+    }
+    storage_dir_close(dir);
+    storage_file_free(dir);
+    mu_assert(found, "file listed");
+    mu_assert_int_eq(file_info.mtime, entry_info.mtime);
+
+    // A missing file has no time
+    FileInfo missing_info = {.mtime = UINT32_MAX};
+    mu_assert_int_eq(
+        FSE_NOT_EXIST,
+        storage_common_stat(storage, UNIT_TESTS_PATH("mtime.missing"), &missing_info));
+    mu_assert_int_eq(0, missing_info.mtime);
+
+    storage_simply_remove(storage, STORAGE_MTIME_FILE);
+    storage_simply_remove(storage, STORAGE_MTIME_DIR);
+    furi_record_close(RECORD_STORAGE);
+}
+
 MU_TEST_SUITE(storage_dir) {
     MU_RUN_TEST(storage_dir_open_close);
     MU_RUN_TEST(storage_dir_open_lock);
     MU_RUN_TEST(storage_dir_exists_test);
+    MU_RUN_TEST(storage_mtime);
 }
 
 static const char* const storage_copy_test_paths[] = {
@@ -366,6 +417,26 @@ static bool storage_dir_rename_check(Storage* storage, const char* base) {
     return result;
 }
 
+static bool storage_dir_has_exact_name(Storage* storage, const char* dir_path, const char* name) {
+    bool result = false;
+    File* file = storage_file_alloc(storage);
+
+    if(storage_dir_open(file, dir_path)) {
+        FileInfo fileinfo;
+        char entry[256];
+        while(storage_dir_read(file, &fileinfo, entry, sizeof(entry))) {
+            if(strcmp(entry, name) == 0) {
+                result = true;
+                break;
+            }
+        }
+        storage_dir_close(file);
+    }
+
+    storage_file_free(file);
+    return result;
+}
+
 MU_TEST(storage_file_rename) {
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
@@ -382,6 +453,27 @@ MU_TEST(storage_file_rename) {
     mu_assert_int_eq(FSE_OK, storage_common_remove(storage, UNIT_TESTS_PATH("file.new")));
 
     storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+}
+
+MU_TEST(storage_file_rename_case_only) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+
+    mu_check(write_file_13DA(storage, UNIT_TESTS_PATH("file.case")));
+
+    if(storage_common_equivalent_path(
+           storage, UNIT_TESTS_PATH("file.case"), UNIT_TESTS_PATH("FILE.CASE"))) {
+        mu_assert_int_eq(
+            FSE_OK,
+            storage_common_rename(
+                storage, UNIT_TESTS_PATH("file.case"), UNIT_TESTS_PATH("FILE.CASE")));
+        mu_check(check_file_13DA(storage, UNIT_TESTS_PATH("FILE.CASE")));
+        mu_check(storage_dir_has_exact_name(storage, EXT_PATH(".tmp/unit_tests"), "FILE.CASE"));
+        mu_assert_int_eq(FSE_OK, storage_common_remove(storage, UNIT_TESTS_PATH("FILE.CASE")));
+    } else {
+        mu_assert_int_eq(FSE_OK, storage_common_remove(storage, UNIT_TESTS_PATH("file.case")));
+    }
+
     furi_record_close(RECORD_STORAGE);
 }
 
@@ -448,6 +540,7 @@ MU_TEST(storage_equiv_and_subdir) {
 
 MU_TEST_SUITE(storage_rename) {
     MU_RUN_TEST(storage_file_rename);
+    MU_RUN_TEST(storage_file_rename_case_only);
     MU_RUN_TEST(storage_dir_rename);
     MU_RUN_TEST(storage_equiv_and_subdir);
 

@@ -22,6 +22,7 @@
 #include "protocol_securakey.h"
 #include "protocol_gproxii.h"
 #include "protocol_noralsy.h"
+#include "protocol_avid.h"
 
 const ProtocolBase* const lfrfid_protocols[] = {
     [LFRFIDProtocolEM4100] = &protocol_em4100,
@@ -32,6 +33,7 @@ const ProtocolBase* const lfrfid_protocols[] = {
     [LFRFIDProtocolIdteck] = &protocol_idteck,
     [LFRFIDProtocolIndala26] = &protocol_indala26,
     [LFRFIDProtocolIndala224] = &protocol_indala224,
+    [LFRFIDProtocolPyramidExt] = &protocol_pyramid_ext,
     [LFRFIDProtocolIOProxXSF] = &protocol_io_prox_xsf,
     [LFRFIDProtocolAwid] = &protocol_awid,
     [LFRFIDProtocolFDXA] = &protocol_fdx_a,
@@ -49,4 +51,5 @@ const ProtocolBase* const lfrfid_protocols[] = {
     [LFRFIDProtocolSecurakey] = &protocol_securakey,
     [LFRFIDProtocolGProxII] = &protocol_gproxii,
     [LFRFIDProtocolNoralsy] = &protocol_noralsy,
+    [LFRFIDProtocolAvid] = &protocol_avid,
 };

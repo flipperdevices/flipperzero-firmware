@@ -9,6 +9,7 @@
 #include <lib/toolbox/md5_calc.h>
 #include <lib/toolbox/strint.h>
 #include <lib/toolbox/tar/tar_archive.h>
+#include <datetime/datetime.h>
 #include <storage/storage.h>
 #include <storage/storage_sd_api.h>
 #include <power/power_service/power.h>
@@ -227,9 +228,10 @@ static void storage_cli_write(PipeSide* pipe, FuriString* path, FuriString* args
         uint32_t read_index = 0;
 
         while(true) {
-            uint8_t symbol = getchar();
+            int input = getchar();
+            uint8_t symbol = input;
 
-            if(symbol == CliKeyETX) {
+            if(input == EOF || symbol == CliKeyETX) {
                 size_t write_size = read_index % buffer_size;
 
                 if(write_size > 0) {
@@ -238,8 +240,8 @@ static void storage_cli_write(PipeSide* pipe, FuriString* path, FuriString* args
                     if(written_size != write_size) {
                         storage_cli_print_error(storage_file_get_error(file));
                     }
-                    break;
                 }
+                break;
             }
 
             buffer[read_index % buffer_size] = symbol;
@@ -286,7 +288,9 @@ static void storage_cli_read_chunks(PipeSide* pipe, FuriString* path, FuriString
             uint8_t* data = malloc(buffer_size);
             while(file_size > 0) {
                 printf("\r\nReady?\r\n");
-                getchar();
+                if(getchar() == EOF) {
+                    break;
+                }
 
                 size_t read_size = storage_file_read(file, data, buffer_size);
                 for(size_t i = 0; i < read_size; i++) {
@@ -379,6 +383,20 @@ static void storage_cli_stat(PipeSide* pipe, FuriString* path, FuriString* args)
                 printf("Directory\r\n");
             } else {
                 printf("File, size: %lub\r\n", (uint32_t)(fileinfo.size));
+            }
+            if(fileinfo.mtime == 0) {
+                printf("Modified: unknown\r\n");
+            } else {
+                DateTime datetime;
+                datetime_timestamp_to_datetime(fileinfo.mtime, &datetime);
+                printf(
+                    "Modified: %04u-%02u-%02u %02u:%02u:%02u\r\n",
+                    datetime.year,
+                    datetime.month,
+                    datetime.day,
+                    datetime.hour,
+                    datetime.minute,
+                    datetime.second);
             }
         } else {
             storage_cli_print_error(error);
@@ -611,7 +629,7 @@ static const StorageCliCommand storage_cli_commands[] = {
     },
     {
         "timestamp",
-        "last modification timestamp",
+        "storage-wide last change timestamp",
         &storage_cli_timestamp,
     },
     {
