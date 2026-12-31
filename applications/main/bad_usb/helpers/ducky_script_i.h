@@ -40,6 +40,8 @@ struct BadUsbScript {
     uint32_t stringdelay;
     uint32_t defstringdelay;
     uint16_t layout[128];
+    uint16_t saved_layout[128];
+    bool has_saved_layout;
 
     FuriString* line;
     FuriString* line_prev;
