@@ -21,9 +21,11 @@ typedef struct {
 
 static FuriHalMemory* furi_hal_memory = NULL;
 
-extern const void __sram2a_start__;
-extern const void __sram2a_free__;
-extern const void __sram2b_start__;
+/* Writable RAM (cleared below): not const, or a compiler may drop the memset
+ * as a store to a const object (clang does). */
+extern uint8_t __sram2a_start__[];
+extern uint8_t __sram2a_free__[];
+extern uint8_t __sram2b_start__[];
 
 void furi_hal_memory_init(void) {
     if(furi_hal_rtc_get_boot_mode() != FuriHalRtcBootModeNormal) {
@@ -45,12 +47,12 @@ void furi_hal_memory_init(void) {
         snbrsa -= 2;
     }
 
-    uint32_t sram2a_busy_size = (uint32_t)&__sram2a_free__ - (uint32_t)&__sram2a_start__;
+    uint32_t sram2a_busy_size = (uint32_t)__sram2a_free__ - (uint32_t)__sram2a_start__;
     uint32_t sram2a_unprotected_size = (sbrsa) * 1024;
     uint32_t sram2b_unprotected_size = (snbrsa) * 1024;
 
-    memory->region[SRAM_A].start = (uint8_t*)&__sram2a_free__;
-    memory->region[SRAM_B].start = (uint8_t*)&__sram2b_start__;
+    memory->region[SRAM_A].start = __sram2a_free__;
+    memory->region[SRAM_B].start = __sram2b_start__;
 
     if(sram2a_unprotected_size > sram2a_busy_size) {
         memory->region[SRAM_A].size = sram2a_unprotected_size - sram2a_busy_size;
