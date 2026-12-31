@@ -13,6 +13,7 @@ extern "C" {
 #define FELICA_PMM_SIZE        (8U)
 #define FELICA_DATA_BLOCK_SIZE (16U)
 
+#define FELICA_CMD_POLLING                  (0x00U)
 #define FELICA_CMD_READ_WITHOUT_ENCRYPTION  (0x06U)
 #define FELICA_CMD_WRITE_WITHOUT_ENCRYPTION (0x08U)
 
@@ -57,14 +58,53 @@ extern "C" {
 #define FELICA_TIME_SLOT_8      (0x07U)
 #define FELICA_TIME_SLOT_16     (0x0FU)
 
-#define FELICA_CMD_REQUEST_SERVICE          0x02
-#define FELICA_CMD_REQUEST_SERVICE_RESP     0x03
-#define FELICA_CMD_REQUEST_RESPONSE         0x04
-#define FELICA_CMD_REQUEST_RESPONSE_RESP    0x05
-#define FELICA_CMD_LIST_SERVICE_CODE        0x0A
-#define FELICA_CMD_LIST_SERVICE_CODE_RESP   0x0B
-#define FELICA_CMD_REQUEST_SYSTEM_CODE      0x0C
-#define FELICA_CMD_REQUEST_SYSTEM_CODE_RESP 0x0D
+#define FELICA_CMD_REQUEST_SERVICE           0x02
+#define FELICA_CMD_REQUEST_SERVICE_RESP      0x03
+#define FELICA_CMD_REQUEST_RESPONSE          0x04
+#define FELICA_CMD_REQUEST_RESPONSE_RESP     0x05
+#define FELICA_CMD_LIST_SERVICE_CODE         0x0A
+#define FELICA_CMD_LIST_SERVICE_CODE_RESP    0x0B
+#define FELICA_CMD_REQUEST_SYSTEM_CODE       0x0C
+#define FELICA_CMD_REQUEST_SYSTEM_CODE_RESP  0x0D
+#define FELICA_CMD_AUTHENTICATION1           0x10
+#define FELICA_CMD_AUTHENTICATION1_RESP      0x11
+#define FELICA_CMD_AUTHENTICATION2           0x12
+#define FELICA_CMD_AUTHENTICATION2_RESP      0x13
+#define FELICA_CMD_READ                      0x14
+#define FELICA_CMD_READ_RESP                 0x15
+#define FELICA_CMD_WRITE                     0x16
+#define FELICA_CMD_WRITE_RESP                0x17
+#define FELICA_CMD_REQUEST_SERVICE_V2        0x32
+#define FELICA_CMD_REQUEST_SERVICE_V2_RESP   0x33
+#define FELICA_CMD_GET_SYSTEM_STATUS         0x38
+#define FELICA_CMD_GET_SYSTEM_STATUS_RESP    0x39
+#define FELICA_CMD_REQUEST_SPEC_VERSION      0x3C
+#define FELICA_CMD_REQUEST_SPEC_VERSION_RESP 0x3D
+#define FELICA_CMD_RESET_MODE                0x3E
+#define FELICA_CMD_RESET_MODE_RESP           0x3F
+#define FELICA_CMD_AUTHENTICATION1_V2        0x40
+#define FELICA_CMD_AUTHENTICATION1_V2_RESP   0x41
+#define FELICA_CMD_AUTHENTICATION2_V2        0x42
+#define FELICA_CMD_AUTHENTICATION2_V2_RESP   0x43
+#define FELICA_CMD_READ_V2                   0x44
+#define FELICA_CMD_READ_V2_RESP              0x45
+#define FELICA_CMD_WRITE_V2                  0x46
+#define FELICA_CMD_WRITE_V2_RESP             0x47
+
+/** @brief AES-128 keys of FeliCa Standard AES and AES/DES cards. */
+#define FELICA_AES_KEY_SIZE (16U)
+
+/** @brief Encryption Identifier of a Request Service v2 response (unofficial manual
+  * Table 6.24). With 41 or 43 the response carries two Node Key Version Lists, AES
+  * first and DES second; with any other value, such as 4F, a single one. */
+#define FELICA_ENCRYPTION_ID_AES         (0x4FU)
+#define FELICA_ENCRYPTION_ID_AES_DES     (0x41U)
+#define FELICA_ENCRYPTION_ID_AES_DES_ALT (0x43U)
+
+static inline bool felica_encryption_id_has_des_list(uint8_t encryption_id) {
+    return (encryption_id == FELICA_ENCRYPTION_ID_AES_DES) ||
+           (encryption_id == FELICA_ENCRYPTION_ID_AES_DES_ALT);
+}
 
 #define FELICA_SERVICE_ATTRIBUTE_UNAUTH_READ    (0b000001)
 #define FELICA_SERVICE_ATTRIBUTE_READ_ONLY      (0b000010)
@@ -72,6 +112,66 @@ extern "C" {
 #define FELICA_SERVICE_ATTRIBUTE_CYCLIC         (0b001100)
 #define FELICA_SERVICE_ATTRIBUTE_PURSE          (0b010000)
 #define FELICA_SERVICE_ATTRIBUTE_PURSE_SUBFIELD (0b000110)
+/** @brief Random Service is 0b0010xx and Cyclic Service 0b0011xx, so both set the
+  * Random Access bit and only this one tells them apart. */
+#define FELICA_SERVICE_ATTRIBUTE_CYCLIC_FLAG    (0b000100)
+
+/** @brief Purse Service sub-attribute, bits 2:1 of the Service Attribute.
+  * Reference: FeliCa Card User's Manual Excerpted Edition v2.0, Table 3-6. */
+#define FELICA_SERVICE_PURSE_MODE_DIRECT             (0)
+#define FELICA_SERVICE_PURSE_MODE_CASHBACK_DECREMENT (1)
+#define FELICA_SERVICE_PURSE_MODE_DECREMENT          (2)
+#define FELICA_SERVICE_PURSE_MODE_READ_ONLY          (3)
+
+/** @brief Field layout of a Purse Service Block. Purse data and cashback data are
+  * little endian. Reference: FeliCa Card User's Manual Excerpted Edition v2.0,
+  * Figures 3-15 to 3-17. */
+#define FELICA_PURSE_VALUE_OFFSET        (0U)
+#define FELICA_PURSE_VALUE_SIZE          (4U)
+#define FELICA_PURSE_CASHBACK_OFFSET     (4U)
+#define FELICA_PURSE_CASHBACK_SIZE       (4U)
+#define FELICA_PURSE_USER_DATA_OFFSET    (8U)
+#define FELICA_PURSE_USER_DATA_SIZE      (6U)
+#define FELICA_PURSE_EXECUTION_ID_OFFSET (14U)
+#define FELICA_PURSE_EXECUTION_ID_SIZE   (2U)
+
+/** @brief Access Mode of a Block List Element, bits 6:4 of its first byte.
+  * Reference: FeliCa Card User's Manual Excerpted Edition v2.0, section 4.2. */
+#define FELICA_BLOCK_LIST_ACCESS_MODE_NORMAL     (0b000)
+#define FELICA_BLOCK_LIST_ACCESS_MODE_CASHBACK   (0b001)
+#define FELICA_BLOCK_LIST_ACCESS_MODE_KEY_CHANGE (0b100)
+
+static inline bool felica_service_attr_is_purse(uint8_t attr) {
+    return (attr & FELICA_SERVICE_ATTRIBUTE_PURSE) != 0;
+}
+
+static inline bool felica_service_attr_is_cyclic(uint8_t attr) {
+    return !felica_service_attr_is_purse(attr) &&
+           ((attr & FELICA_SERVICE_ATTRIBUTE_CYCLIC_FLAG) != 0);
+}
+
+/** @brief Purse sub-attribute of a Purse Service. Meaningless for other Services. */
+static inline uint8_t felica_service_attr_purse_mode(uint8_t attr) {
+    return (uint8_t)((attr & FELICA_SERVICE_ATTRIBUTE_PURSE_SUBFIELD) >> 1);
+}
+
+static inline bool felica_service_attr_is_read_only(uint8_t attr) {
+    // On a Purse Service, Read Only Access is the whole two-bit sub-attribute 0b11.
+    // Bit 1 on its own also marks Cashback/Decrement Access, which is writable.
+    return felica_service_attr_is_purse(attr) ?
+               (felica_service_attr_purse_mode(attr) == FELICA_SERVICE_PURSE_MODE_READ_ONLY) :
+               ((attr & FELICA_SERVICE_ATTRIBUTE_READ_ONLY) != 0);
+}
+
+static inline bool felica_service_attr_needs_auth(uint8_t attr) {
+    return (attr & FELICA_SERVICE_ATTRIBUTE_UNAUTH_READ) == 0;
+}
+
+/** @brief Whether the Service Attribute grants the Purse Service cashback function. */
+static inline bool felica_service_attr_has_cashback(uint8_t attr) {
+    return felica_service_attr_is_purse(attr) &&
+           (felica_service_attr_purse_mode(attr) == FELICA_SERVICE_PURSE_MODE_CASHBACK_DECREMENT);
+}
 
 #define FELICA_SF1_SUCCESS (0x00U)
 
@@ -193,10 +293,16 @@ typedef union {
     uint8_t dump[sizeof(FelicaFileSystem)];
 } FelicaFSUnion;
 
+/** @brief A node (System, Area or Service) of a FeliCa Standard card can hold a DES key,
+  * an AES key or both. `key_version`/`key` are the DES ones, `aes_key_version`/`aes_key`
+  * the AES ones; a key version of FFFF means the node has no key of that kind. */
 typedef struct {
     uint16_t code;
     uint8_t attr;
     uint16_t key_version;
+    uint8_t key[8];
+    uint16_t aes_key_version;
+    uint8_t aes_key[FELICA_AES_KEY_SIZE];
 } FelicaService;
 
 typedef struct {
@@ -205,6 +311,9 @@ typedef struct {
     uint16_t first_idx;
     uint16_t last_idx;
     uint16_t key_version;
+    uint8_t key[8];
+    uint16_t aes_key_version;
+    uint8_t aes_key[FELICA_AES_KEY_SIZE];
 } FelicaArea;
 
 typedef struct {
@@ -213,14 +322,73 @@ typedef struct {
     uint8_t block_idx;
 } FelicaPublicBlock;
 
+/** @brief Whether a piece of card dependent data was recorded from the card. Used for
+  * Polling Request Data and for the answers of the commands only newer cards know. */
+typedef enum {
+    FelicaPollingDataUnknown, /**< Never asked: the dump predates the record. */
+    FelicaPollingDataAbsent, /**< Asked, and the card did not provide it. */
+    FelicaPollingDataPresent, /**< Asked, and the card returned what is stored. */
+} FelicaPollingDataState;
+
+#define FELICA_CARD_RECORD_SIZE_MAX (32U)
+
+/** @brief The body of a card's answer to a command whose content is card dependent,
+  * kept as it was received so that the listener can replay it.
+  *
+  * Request Specification Version: everything behind Status Flag 2, that is
+  * Format Version(1) Basic Version(2) Number of Option m(1) Option Version List(2m).
+  * Get System Status: everything behind Status Flag 2, that is Flag(1) n(1) Data(n). */
+typedef struct {
+    uint8_t state; /**< FelicaPollingDataState */
+    uint8_t length;
+    uint8_t data[FELICA_CARD_RECORD_SIZE_MAX];
+} FelicaCardRecord;
+
+/** @brief AES side of a System: FeliCa Standard AES and AES/DES cards only. */
+typedef struct {
+    /** FelicaPollingDataState: Present if the System answers Request Service v2, which
+      * is what makes it an AES System; Absent if it does not. */
+    uint8_t state;
+    uint8_t encryption_id; /**< Encryption Identifier of Request Service v2. */
+    uint16_t key_version; /**< AES key version of the System node (FFFF). */
+    uint8_t key[FELICA_AES_KEY_SIZE]; /**< AES System key. */
+    /** Individualisation code XORed onto the group key in AES mutual authentication.
+      * It is not stored on the card in readable form; all zero unless the issuer
+      * individualises the keys per card. */
+    uint8_t individual_key[FELICA_AES_KEY_SIZE];
+} FelicaSystemAes;
+
 typedef struct {
     uint8_t system_code_idx;
     uint16_t system_code;
     uint16_t key_version;
+    uint8_t system_key[8];
+    uint8_t idi[8];
+    uint8_t pmi[8];
+    FelicaSystemAes aes;
+    FelicaCardRecord status; /**< Answer to Get System Status. */
     SimpleArray* services;
     SimpleArray* areas;
     SimpleArray* public_blocks;
 } FelicaSystem;
+
+static inline bool felica_system_has_aes(const FelicaSystem* system) {
+    return system->aes.state == FelicaPollingDataPresent;
+}
+
+/** @brief Request Data a card appends to its Polling response for one Request Code.
+ *
+ * The answer to Request Code 02 (communication performance) depends on the card
+ * generation, and a card that does not know a Request Code answers as if it were 00,
+ * so the value is recorded from the card instead of being assumed. */
+typedef struct {
+    uint8_t state; /**< FelicaPollingDataState */
+    uint8_t data[2]; /**< In transmission order. */
+} FelicaPollingData;
+
+#define FELICA_POLLING_REQUEST_CODE_NONE             (0x00U)
+#define FELICA_POLLING_REQUEST_CODE_SYSTEM_CODE      (0x01U)
+#define FELICA_POLLING_REQUEST_CODE_COMM_PERFORMANCE (0x02U)
 
 /** @brief Structure used to store Felica data and additional values about reading */
 typedef struct {
@@ -233,6 +401,12 @@ typedef struct {
     SimpleArray* systems;
 
     FelicaWorkflowType workflow_type;
+
+    /** FeliCa Standard: the card's answer to Polling Request Code 02. */
+    FelicaPollingData comm_performance;
+
+    /** FeliCa Standard: the card's answer to Request Specification Version. */
+    FelicaCardRecord spec_version;
 } FelicaData;
 
 typedef struct FURI_PACKED {
@@ -361,6 +535,22 @@ void felica_get_workflow_type(FelicaData* data);
 void felica_get_ic_name(const FelicaData* data, FuriString* ic_name);
 
 void felica_service_get_attribute_string(const FelicaService* service, FuriString* str);
+
+void felica_des_ecb_encrypt(const uint8_t* key8, const uint8_t* in8, uint8_t* out8);
+void felica_des_ecb_decrypt(const uint8_t* key8, const uint8_t* in8, uint8_t* out8);
+
+void felica_des_derive_group_service_key(
+    const FelicaSystem* system,
+    const uint16_t* area_codes,
+    uint8_t n,
+    uint8_t* group_key_out);
+
+void felica_des_derive_user_service_key(
+    const uint8_t* group_key,
+    const FelicaSystem* system,
+    const uint16_t* service_codes,
+    uint8_t o,
+    uint8_t* user_key_out);
 
 #ifdef __cplusplus
 }

@@ -7,7 +7,8 @@
 extern "C" {
 #endif
 
-#define FELICA_POLLER_MAX_BUFFER_SIZE (256U)
+// A full frame (LEN is one byte, so 255 bytes) and its CRC
+#define FELICA_POLLER_MAX_BUFFER_SIZE (255U + 2U)
 
 #define FELICA_POLLER_POLLING_FWT (200000U)
 
@@ -78,6 +79,9 @@ typedef struct {
 typedef struct {
     FelicaIDm idm;
     FelicaPMm pmm;
+    /** Whether the card appended Request Data; it does not for Request Code 00 or
+     * for a Request Code it does not know. */
+    bool has_request_data;
     uint8_t request_data[2];
 } FelicaPollerPollingResponse;
 
@@ -162,6 +166,37 @@ FelicaError felica_poller_request_service(
     const uint16_t* codes,
     uint8_t code_count,
     uint16_t* key_versions_out);
+
+/**
+ * @brief Request Service v2 (32): key versions of up to 32 nodes of an AES System.
+ *
+ * @param[out] encryption_id     Encryption Identifier of the response.
+ * @param[out] aes_versions_out  AES key version per node.
+ * @param[out] des_versions_out  DES key version per node; FFFF for every node when the
+ *                               card returns a single list.
+ * @return FelicaErrorNone if the card answered with Status Flag 1 = 00,
+ *         FelicaErrorFeatureUnsupported if it answered with an error status, another
+ *         error (usually a timeout) if it does not know the command.
+ */
+FelicaError felica_poller_request_service_v2(
+    FelicaPoller* instance,
+    const uint16_t* codes,
+    uint8_t code_count,
+    uint8_t* encryption_id,
+    uint16_t* aes_versions_out,
+    uint16_t* des_versions_out);
+
+/**
+ * @brief Sends a command of the form "code IDm 00 00" (Request Specification Version 3C,
+ * Get System Status 38) and records the body of the answer behind the status flags.
+ *
+ * The record is left Absent when the card does not answer or reports an error, which
+ * is how a card that does not know the command behaves.
+ */
+FelicaError felica_poller_read_card_record(
+    FelicaPoller* instance,
+    uint8_t command,
+    FelicaCardRecord* record);
 
 #ifdef __cplusplus
 }
