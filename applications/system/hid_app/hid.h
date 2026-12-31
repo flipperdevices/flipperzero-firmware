@@ -30,6 +30,14 @@
 
 #define HID_BT_KEYS_STORAGE_NAME ".bt_hid.keys"
 
+#ifdef HID_TRANSPORT_USB
+typedef enum {
+    HidUsbProfileStandard,
+    HidUsbProfileBootKeyboard,
+    HidUsbProfileInactive,
+} HidUsbProfile;
+#endif
+
 typedef struct Hid Hid;
 
 struct Hid {
@@ -49,9 +57,20 @@ struct Hid {
     HidMouseClicker* hid_mouse_clicker;
     HidMouseJiggler* hid_mouse_jiggler;
     HidTikTok* hid_tiktok;
+#ifdef HID_TRANSPORT_USB
+    HidUsbProfile usb_keyboard_profile;
+    HidUsbProfile usb_active_profile;
+    FuriHalUsbInterface* usb_previous_interface;
+#endif
 };
 
 void bt_hid_remove_pairing(Hid* app);
+
+#ifdef HID_TRANSPORT_USB
+HidUsbProfile hid_usb_load_keyboard_profile(void);
+void hid_usb_show_settings(Hid* instance);
+void hid_usb_apply_profile(Hid* instance, HidUsbProfile profile);
+#endif
 
 void hid_hal_keyboard_press(Hid* instance, uint16_t event);
 void hid_hal_keyboard_release(Hid* instance, uint16_t event);
