@@ -19,6 +19,7 @@
 #include <gui/modules/dialog_ex.h>
 #include <gui/modules/popup.h>
 #include "views/hid_keynote.h"
+#include "views/hid_android_tv.h"
 #include "views/hid_keyboard.h"
 #include "views/hid_media.h"
 #include "views/hid_mouse.h"
@@ -43,6 +44,7 @@ struct Hid {
     DialogEx* dialog;
     Popup* popup;
     HidKeynote* hid_keynote;
+    HidAndroidTv* hid_android_tv;
     HidKeyboard* hid_keyboard;
     HidMedia* hid_media;
     HidMouse* hid_mouse;

@@ -40,6 +40,7 @@ static void bt_hid_connection_status_changed_callback(BtStatus status, void* con
     notification_internal_message(
         hid->notifications, connected ? &sequence_set_blue_255 : &sequence_reset_blue);
     hid_keynote_set_connected_status(hid->hid_keynote, connected);
+    hid_android_tv_set_connected_status(hid->hid_android_tv, connected);
     hid_keyboard_set_connected_status(hid->hid_keyboard, connected);
     hid_media_set_connected_status(hid->hid_media, connected);
     hid_mouse_set_connected_status(hid->hid_mouse, connected);
@@ -87,6 +88,11 @@ Hid* hid_alloc() {
     app->hid_keynote = hid_keynote_alloc(app);
     view_dispatcher_add_view(
         app->view_dispatcher, HidViewKeynote, hid_keynote_get_view(app->hid_keynote));
+
+    // Android TV view
+    app->hid_android_tv = hid_android_tv_alloc(app);
+    view_dispatcher_add_view(
+        app->view_dispatcher, HidViewAndroidTv, hid_android_tv_get_view(app->hid_android_tv));
 
     // Keyboard view
     app->hid_keyboard = hid_keyboard_alloc(app);
@@ -141,6 +147,8 @@ void hid_free(Hid* app) {
     popup_free(app->popup);
     view_dispatcher_remove_view(app->view_dispatcher, HidViewKeynote);
     hid_keynote_free(app->hid_keynote);
+    view_dispatcher_remove_view(app->view_dispatcher, HidViewAndroidTv);
+    hid_android_tv_free(app->hid_android_tv);
     view_dispatcher_remove_view(app->view_dispatcher, HidViewKeyboard);
     hid_keyboard_free(app->hid_keyboard);
     view_dispatcher_remove_view(app->view_dispatcher, HidViewMedia);
