@@ -7,6 +7,7 @@
 #include <lib/subghz/subghz_file_encoder_worker.h>
 #include <lib/subghz/protocols/protocol_items.h>
 #include <flipper_format/flipper_format_i.h>
+#include <toolbox/stream/stream.h>
 #include <lib/subghz/devices/devices.h>
 #include <lib/subghz/devices/cc1101_configs.h>
 
@@ -997,6 +998,70 @@ MU_TEST(subghz_encoder_elplast_test) {
         "Test encoder " SUBGHZ_PROTOCOL_ELPLAST_NAME " error\r\n");
 }
 
+static bool subghz_bin_raw_deserialize_check(const char* body, bool expect_ok) {
+    FlipperFormat* flipper_format = flipper_format_string_alloc();
+    Stream* stream = flipper_format_get_raw_stream(flipper_format);
+    stream_write_cstring(
+        stream,
+        "Filetype: Flipper SubGhz Key File\n"
+        "Version: 1\n"
+        "Frequency: 433920000\n"
+        "Preset: FuriHalSubGhzPresetOok650Async\n"
+        "Protocol: " SUBGHZ_PROTOCOL_BIN_RAW_NAME "\n");
+    stream_write_cstring(stream, body);
+
+    SubGhzTransmitter* transmitter =
+        subghz_transmitter_alloc_init(environment_handler, SUBGHZ_PROTOCOL_BIN_RAW_NAME);
+    flipper_format_rewind(flipper_format);
+    bool encoder_ok = subghz_transmitter_deserialize(transmitter, flipper_format) ==
+                      SubGhzProtocolStatusOk;
+    subghz_transmitter_free(transmitter);
+
+    SubGhzProtocolDecoderBase* decoder = subghz_receiver_search_decoder_base_by_name(
+        receiver_handler, SUBGHZ_PROTOCOL_BIN_RAW_NAME);
+    flipper_format_rewind(flipper_format);
+    bool decoder_ok = subghz_protocol_decoder_base_deserialize(decoder, flipper_format) ==
+                      SubGhzProtocolStatusOk;
+
+    flipper_format_free(flipper_format);
+    return (encoder_ok == expect_ok) && (decoder_ok == expect_ok);
+}
+
+MU_TEST(subghz_bin_raw_deserialize_test) {
+    mu_assert(
+        subghz_bin_raw_deserialize_check(
+            "Bit: 16\nTE: 400\nBit_RAW: 8\nData_RAW: AA\nBit_RAW: 8\nData_RAW: CC\n", true),
+        "BinRAW: valid file rejected\r\n");
+
+    FuriString* body = furi_string_alloc_set("Bit: 168\nTE: 400\n");
+    for(size_t i = 0; i < 21; i++) {
+        furi_string_cat_printf(body, "Bit_RAW: 8\nData_RAW: %02X\n", (unsigned int)(0xA0 + i));
+    }
+    bool too_many_segments_rejected =
+        subghz_bin_raw_deserialize_check(furi_string_get_cstr(body), false);
+
+    furi_string_set(body, "Bit: 4800\nTE: 400\n");
+    for(size_t segment = 0; segment < 2; segment++) {
+        furi_string_cat_str(body, "Bit_RAW: 2400\nData_RAW:");
+        for(size_t i = 0; i < 300; i++) {
+            furi_string_cat_str(body, " 55");
+        }
+        furi_string_cat_str(body, "\n");
+    }
+    bool too_much_data_rejected =
+        subghz_bin_raw_deserialize_check(furi_string_get_cstr(body), false);
+    furi_string_free(body);
+
+    mu_assert(too_many_segments_rejected, "BinRAW: file with too many segments accepted\r\n");
+    mu_assert(too_much_data_rejected, "BinRAW: file larger than the data buffer accepted\r\n");
+
+    mu_assert(
+        subghz_bin_raw_deserialize_check(
+            "Bit: 24\nTE: 400\nBit_RAW: 8\nData_RAW: AA\nBit_RAW: 8\nData_RAW: BB\nBit_RAW: 8\n",
+            false),
+        "BinRAW: file with Bit_RAW but no Data_RAW accepted\r\n");
+}
+
 MU_TEST(subghz_random_test) {
     mu_assert(subghz_decode_random_test(TEST_RANDOM_DIR_NAME), "Random test error\r\n");
 }
@@ -1096,6 +1161,7 @@ MU_TEST_SUITE(subghz) {
     MU_RUN_TEST(subghz_encoder_legrand_test);
     MU_RUN_TEST(subghz_encoder_elplast_test);
 
+    MU_RUN_TEST(subghz_bin_raw_deserialize_test);
     MU_RUN_TEST(subghz_random_test);
     subghz_test_deinit();
 }
