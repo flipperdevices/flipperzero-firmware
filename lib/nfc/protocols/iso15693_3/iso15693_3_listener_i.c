@@ -2,6 +2,8 @@
 
 #include <nfc/helpers/iso13239_crc.h>
 
+#include <furi_hal_nfc_iso15693_i.h>
+
 #define TAG "Iso15693_3Listener"
 
 typedef Iso15693_3Error (*Iso15693_3RequestHandler)(
@@ -720,6 +722,9 @@ Iso15693_3Error iso15693_3_listener_set_extension_handler_table(
     furi_assert(instance);
     furi_assert(context);
 
+    // Extensions have their own rules for answering, so no prepared response may bypass them
+    furi_hal_nfc_iso15693_listener_prepare_reset();
+    furi_hal_nfc_iso15693_listener_mute_inventory(false);
     instance->extension_table = table;
     instance->extension_context = context;
     return Iso15693_3ErrorNone;

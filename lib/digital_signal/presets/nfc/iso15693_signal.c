@@ -1,4 +1,4 @@
-#include "iso15693_signal.h"
+#include "iso15693_signal_i.h"
 
 #include <digital_signal/digital_sequence.h>
 
@@ -89,30 +89,30 @@ static inline uint32_t
 }
 
 static inline void
-    iso15693_add_byte(Iso15693Signal* instance, Iso15693SignalDataRate data_rate, uint8_t byte) {
+    iso15693_add_byte(DigitalSequence* sequence, Iso15693SignalDataRate data_rate, uint8_t byte) {
     for(size_t i = 0; i < BITS_IN_BYTE; i++) {
         const uint8_t bit = byte & (1U << i);
         digital_sequence_add_signal(
-            instance->tx_sequence,
+            sequence,
             iso15693_get_sequence_index(
                 bit ? Iso15693SignalIndexOne : Iso15693SignalIndexZero, data_rate));
     }
 }
 
 static inline void iso15693_signal_encode(
-    Iso15693Signal* instance,
+    DigitalSequence* sequence,
     Iso15693SignalDataRate data_rate,
     const uint8_t* tx_data,
     size_t tx_data_size) {
     digital_sequence_add_signal(
-        instance->tx_sequence, iso15693_get_sequence_index(Iso15693SignalIndexSof, data_rate));
+        sequence, iso15693_get_sequence_index(Iso15693SignalIndexSof, data_rate));
 
     for(size_t i = 0; i < tx_data_size; i++) {
-        iso15693_add_byte(instance, data_rate, tx_data[i]);
+        iso15693_add_byte(sequence, data_rate, tx_data[i]);
     }
 
     digital_sequence_add_signal(
-        instance->tx_sequence, iso15693_get_sequence_index(Iso15693SignalIndexEof, data_rate));
+        sequence, iso15693_get_sequence_index(Iso15693SignalIndexEof, data_rate));
 }
 
 static void iso15693_signal_bank_fill(Iso15693Signal* instance, Iso15693SignalDataRate data_rate) {
@@ -140,13 +140,13 @@ static void
     }
 }
 
-static void
-    iso15693_signal_bank_register(Iso15693Signal* instance, Iso15693SignalDataRate data_rate) {
+static void iso15693_signal_bank_register(
+    Iso15693Signal* instance,
+    DigitalSequence* sequence,
+    Iso15693SignalDataRate data_rate) {
     for(uint32_t i = 0; i < Iso15693SignalIndexNum; ++i) {
         digital_sequence_register_signal(
-            instance->tx_sequence,
-            iso15693_get_sequence_index(i, data_rate),
-            instance->banks[data_rate][i]);
+            sequence, iso15693_get_sequence_index(i, data_rate), instance->banks[data_rate][i]);
     }
 }
 
@@ -159,7 +159,7 @@ Iso15693Signal* iso15693_signal_alloc(const GpioPin* pin) {
 
     for(uint32_t i = 0; i < Iso15693SignalDataRateNum; ++i) {
         iso15693_signal_bank_fill(instance, i);
-        iso15693_signal_bank_register(instance, i);
+        iso15693_signal_bank_register(instance, instance->tx_sequence, i);
     }
 
     return instance;
@@ -188,7 +188,7 @@ void iso15693_signal_tx(
 
     FURI_CRITICAL_ENTER();
     digital_sequence_clear(instance->tx_sequence);
-    iso15693_signal_encode(instance, data_rate, tx_data, tx_data_size);
+    iso15693_signal_encode(instance->tx_sequence, data_rate, tx_data, tx_data_size);
     digital_sequence_transmit(instance->tx_sequence);
 
     FURI_CRITICAL_EXIT();
@@ -205,4 +205,21 @@ void iso15693_signal_tx_sof(Iso15693Signal* instance, Iso15693SignalDataRate dat
     digital_sequence_transmit(instance->tx_sequence);
 
     FURI_CRITICAL_EXIT();
+}
+
+DigitalSequence* iso15693_signal_prepare(
+    Iso15693Signal* instance,
+    const GpioPin* pin,
+    Iso15693SignalDataRate data_rate,
+    const uint8_t* tx_data,
+    size_t tx_data_size) {
+    furi_check(instance);
+    furi_check(pin);
+    furi_check(tx_data);
+
+    DigitalSequence* sequence = digital_sequence_alloc(tx_data_size * BITS_IN_BYTE + 2, pin);
+    iso15693_signal_bank_register(instance, sequence, data_rate);
+    iso15693_signal_encode(sequence, data_rate, tx_data, tx_data_size);
+
+    return sequence;
 }

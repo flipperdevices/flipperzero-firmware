@@ -1,9 +1,12 @@
 #include "furi_hal_nfc_i.h"
 #include "furi_hal_nfc_tech_i.h"
+#include "furi_hal_nfc_iso15693_i.h"
 
-#include <digital_signal/presets/nfc/iso15693_signal.h>
+#include <digital_signal/presets/nfc/iso15693_signal_i.h>
+#include <digital_signal/digital_sequence_i.h>
 #include <signal_reader/parsers/iso15693/iso15693_parser.h>
 
+#include <furi_hal_cortex.h>
 #include <furi_hal_resources.h>
 
 #define FURI_HAL_NFC_ISO15693_MAX_FRAME_SIZE         (1024U)
@@ -24,13 +27,40 @@
 #define FURI_HAL_NFC_ISO15693_POLLER_FWT_COMP_FC   (-1300)
 #define FURI_HAL_NFC_ISO15693_LISTENER_FDT_COMP_FC (2850)
 
+/* Prepared responses start this long after the parser reports the end of the request.
+ * ISO/IEC 15693-3 requires 4352/fc (320.9 us) after the rising edge of the request EOF,
+ * which the parser sees about 47 us late. The values were chosen on a LEGO Smart Brick,
+ * which ignored INVENTORY responses before about 280 us and repeated READ_MULTIPLE_BLOCKS
+ * requests answered before about 300 us. Phones (Android NFC) accept them as well. */
+#define FURI_HAL_NFC_ISO15693_PREPARED_INVENTORY_DELAY_US (298U)
+#define FURI_HAL_NFC_ISO15693_PREPARED_DELAY_US           (330U)
+
+#define FURI_HAL_NFC_ISO15693_PREPARED_COUNT            (6U)
+/* Responses prepared by the protocol in advance are kept, later ones replace each other */
+#define FURI_HAL_NFC_ISO15693_PREPARED_FIXED            (3U)
+#define FURI_HAL_NFC_ISO15693_PREPARED_REQUEST_MAX_SIZE (16U)
+
+/* ISO/IEC 15693-3 request flag: this is an INVENTORY request */
+#define ISO15693_REQ_FLAG_INVENTORY (1U << 2)
+
 #define BITS_IN_BYTE (8U)
 
 #define TAG "FuriHalIso15693"
 
 typedef struct {
+    uint8_t request[FURI_HAL_NFC_ISO15693_PREPARED_REQUEST_MAX_SIZE];
+    size_t request_size;
+    DigitalSequence* sequence;
+} FuriHalNfcIso15693Prepared;
+
+typedef struct {
     Iso15693Signal* signal;
     Iso15693Parser* parser;
+    volatile uint32_t rx_end_cycle; /* DWT cycle counter when the parser reported a request */
+
+    FuriHalNfcIso15693Prepared prepared[FURI_HAL_NFC_ISO15693_PREPARED_COUNT];
+    size_t prepared_next;
+    bool inventory_muted;
 } FuriHalNfcIso15693Listener;
 
 typedef struct {
@@ -56,6 +86,10 @@ static FuriHalNfcIso15693Listener* furi_hal_nfc_iso15693_listener_alloc(void) {
 
 static void furi_hal_nfc_iso15693_listener_free(FuriHalNfcIso15693Listener* instance) {
     furi_check(instance);
+
+    for(size_t i = 0; i < FURI_HAL_NFC_ISO15693_PREPARED_COUNT; i++) {
+        if(instance->prepared[i].sequence) digital_sequence_free(instance->prepared[i].sequence);
+    }
 
     iso15693_signal_free(instance->signal);
     iso15693_parser_free(instance->parser);
@@ -354,9 +388,96 @@ static void furi_hal_nfc_iso15693_parser_callback(Iso15693ParserEvent event, voi
     furi_check(context);
 
     if(event == Iso15693ParserEventDataReceived) {
+        furi_hal_nfc_iso15693_listener->rx_end_cycle = DWT->CYCCNT;
         FuriThreadId thread_id = context;
         furi_thread_flags_set(thread_id, FuriHalNfcEventInternalTypeTransparentDataReceived);
     }
+}
+
+static FuriHalNfcIso15693Prepared*
+    furi_hal_nfc_iso15693_prepared_find(const uint8_t* request, size_t request_size) {
+    FuriHalNfcIso15693Listener* instance = furi_hal_nfc_iso15693_listener;
+
+    for(size_t i = 0; i < FURI_HAL_NFC_ISO15693_PREPARED_COUNT; i++) {
+        FuriHalNfcIso15693Prepared* prepared = &instance->prepared[i];
+        if(prepared->sequence && prepared->request_size == request_size &&
+           memcmp(prepared->request, request, request_size) == 0) {
+            return prepared;
+        }
+    }
+
+    return NULL;
+}
+
+bool furi_hal_nfc_iso15693_listener_is_prepared(const uint8_t* request, size_t request_size) {
+    return furi_hal_nfc_iso15693_listener &&
+           furi_hal_nfc_iso15693_prepared_find(request, request_size);
+}
+
+void furi_hal_nfc_iso15693_listener_prepare(
+    const uint8_t* request,
+    size_t request_size,
+    const uint8_t* response,
+    size_t response_size) {
+    FuriHalNfcIso15693Listener* instance = furi_hal_nfc_iso15693_listener;
+    if(!instance || request_size > FURI_HAL_NFC_ISO15693_PREPARED_REQUEST_MAX_SIZE) return;
+    if(furi_hal_nfc_iso15693_prepared_find(request, request_size)) return;
+
+    FuriHalNfcIso15693Prepared* prepared = &instance->prepared[instance->prepared_next];
+    instance->prepared_next++;
+    if(instance->prepared_next == FURI_HAL_NFC_ISO15693_PREPARED_COUNT) {
+        instance->prepared_next = FURI_HAL_NFC_ISO15693_PREPARED_FIXED;
+    }
+    if(prepared->sequence) digital_sequence_free(prepared->sequence);
+
+    memcpy(prepared->request, request, request_size);
+    prepared->request_size = request_size;
+    prepared->sequence = iso15693_signal_prepare(
+        instance->signal, &gpio_spi_r_mosi, Iso15693SignalDataRateHi, response, response_size);
+}
+
+void furi_hal_nfc_iso15693_listener_prepare_reset(void) {
+    FuriHalNfcIso15693Listener* instance = furi_hal_nfc_iso15693_listener;
+    if(!instance) return;
+
+    for(size_t i = 0; i < FURI_HAL_NFC_ISO15693_PREPARED_COUNT; i++) {
+        if(instance->prepared[i].sequence) digital_sequence_free(instance->prepared[i].sequence);
+        instance->prepared[i].sequence = NULL;
+    }
+    instance->prepared_next = 0;
+}
+
+void furi_hal_nfc_iso15693_listener_mute_inventory(bool mute) {
+    if(furi_hal_nfc_iso15693_listener) furi_hal_nfc_iso15693_listener->inventory_muted = mute;
+}
+
+/* Answer the request just received if a response is prepared for it.
+ * Returns true if the request has been handled. The parser must be stopped. */
+static bool furi_hal_nfc_iso15693_listener_tx_prepared(void) {
+    FuriHalNfcIso15693Listener* instance = furi_hal_nfc_iso15693_listener;
+    uint8_t request[FURI_HAL_NFC_ISO15693_PREPARED_REQUEST_MAX_SIZE];
+
+    const size_t request_size = iso15693_parser_get_data_size_bytes(instance->parser);
+    if(request_size == 0 || request_size > sizeof(request)) return false;
+
+    iso15693_parser_peek_data(instance->parser, request, request_size);
+    FuriHalNfcIso15693Prepared* prepared =
+        furi_hal_nfc_iso15693_prepared_find(request, request_size);
+    if(!prepared) return false;
+
+    const bool is_inventory = request[0] & ISO15693_REQ_FLAG_INVENTORY;
+    if(!(is_inventory && instance->inventory_muted)) {
+        const uint32_t delay_us = is_inventory ?
+                                      FURI_HAL_NFC_ISO15693_PREPARED_INVENTORY_DELAY_US :
+                                      FURI_HAL_NFC_ISO15693_PREPARED_DELAY_US;
+        digital_sequence_schedule(
+            prepared->sequence,
+            instance->rx_end_cycle,
+            delay_us * furi_hal_cortex_instructions_per_microsecond());
+        digital_sequence_transmit(prepared->sequence);
+    }
+
+    return true;
 }
 
 static FuriHalNfcEvent furi_hal_nfc_iso15693_wait_event(uint32_t timeout_ms) {
@@ -379,8 +500,17 @@ static FuriHalNfcEvent furi_hal_nfc_iso15693_wait_event(uint32_t timeout_ms) {
         }
         if(flag & FuriHalNfcEventInternalTypeTransparentDataReceived) {
             if(iso15693_parser_run(furi_hal_nfc_iso15693_listener->parser)) {
-                event = FuriHalNfcEventRxEnd;
-                break;
+                iso15693_parser_stop(furi_hal_nfc_iso15693_listener->parser);
+                if(!furi_hal_nfc_iso15693_listener_tx_prepared()) {
+                    return FuriHalNfcEventRxEnd;
+                }
+
+                // Already answered, keep listening
+                furi_thread_flags_clear(FuriHalNfcEventInternalTypeTransparentDataReceived);
+                iso15693_parser_start(
+                    furi_hal_nfc_iso15693_listener->parser,
+                    furi_hal_nfc_iso15693_parser_callback,
+                    thread_id);
             }
         }
     }
