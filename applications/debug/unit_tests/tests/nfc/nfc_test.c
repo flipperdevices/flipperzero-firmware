@@ -20,6 +20,7 @@
 #include <nfc/protocols/slix/slix_i.h>
 #include <nfc/protocols/slix/slix_poller.h>
 #include <nfc/protocols/slix/slix_poller_i.h>
+#include <nfc/protocols/type_4_tag/type_4_tag_i.h>
 
 #include <nfc/nfc_poller.h>
 
@@ -1014,8 +1015,21 @@ MU_TEST(slix_set_password_access_all_passwords_cap) {
         EXT_PATH("unit_tests/nfc/Slix_cap_accept_all_pass.nfc"), 0x12341234, false);
 }
 
+MU_TEST(type_4_tag_cc_length_test) {
+    mu_assert_int_eq(Type4TagErrorWrongFormat, type_4_tag_cc_validate_length(0));
+    mu_assert_int_eq(
+        Type4TagErrorWrongFormat, type_4_tag_cc_validate_length(TYPE_4_TAG_T4T_CC_MIN_SIZE - 1));
+    mu_assert_int_eq(Type4TagErrorNone, type_4_tag_cc_validate_length(TYPE_4_TAG_T4T_CC_MIN_SIZE));
+    mu_assert_int_eq(Type4TagErrorNone, type_4_tag_cc_validate_length(TYPE_4_TAG_BUF_SIZE));
+    mu_assert_int_eq(
+        Type4TagErrorNotSupported, type_4_tag_cc_validate_length(TYPE_4_TAG_BUF_SIZE + 1));
+    mu_assert_int_eq(Type4TagErrorNotSupported, type_4_tag_cc_validate_length(UINT16_MAX));
+}
+
 MU_TEST_SUITE(nfc) {
     nfc_test_alloc();
+
+    MU_RUN_TEST(type_4_tag_cc_length_test);
 
     MU_RUN_TEST(iso14443_3a_reader);
     MU_RUN_TEST(mf_ultralight_11_reader);
