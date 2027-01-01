@@ -95,6 +95,17 @@ typedef struct FURI_PACKED {
 
 // Internal helpers
 
+// Bound CC reads to a fixed-size buffer; larger containers are not supported.
+static inline Type4TagError type_4_tag_cc_validate_length(uint16_t length) {
+    if(length < TYPE_4_TAG_T4T_CC_MIN_SIZE) {
+        return Type4TagErrorWrongFormat;
+    }
+    if(length > TYPE_4_TAG_BUF_SIZE) {
+        return Type4TagErrorNotSupported;
+    }
+    return Type4TagErrorNone;
+}
+
 Type4TagError type_4_tag_process_error(Iso14443_4aError error);
 
 void type_4_tag_cc_dump(const Type4TagData* data, uint8_t* buf, size_t len);
