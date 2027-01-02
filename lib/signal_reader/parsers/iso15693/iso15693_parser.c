@@ -296,6 +296,13 @@ size_t iso15693_parser_get_data_size_bytes(Iso15693Parser* instance) {
     return bit_buffer_get_size_bytes(instance->parsed_frame);
 }
 
+void iso15693_parser_peek_data(Iso15693Parser* instance, uint8_t* buff, size_t buff_size) {
+    furi_assert(instance);
+    furi_assert(buff);
+
+    bit_buffer_write_bytes(instance->parsed_frame, buff, buff_size);
+}
+
 void iso15693_parser_get_data(
     Iso15693Parser* instance,
     uint8_t* buff,

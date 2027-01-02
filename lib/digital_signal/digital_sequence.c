@@ -1,5 +1,6 @@
 #include "digital_sequence.h"
 #include "digital_signal_i.h"
+#include "digital_sequence_i.h"
 
 #include <furi.h>
 #include <furi_hal_bus.h>
@@ -35,6 +36,9 @@
 
 #define DIGITAL_SEQUENCE_RING_BUFFER_MIN_FREE_SIZE 2
 
+/* Buffer fill level that is enough to start a scheduled transmission. */
+#define DIGITAL_SEQUENCE_SCHEDULED_FILL_SIZE 48
+
 /* Maximum amount of registered signals. */
 #define DIGITAL_SEQUENCE_BANK_SIZE 32
 
@@ -66,6 +70,10 @@ struct DigitalSequence {
     DigitalSequenceRingBuffer timer_buf;
     DigitalSequenceSignalBank signals;
     DigitalSequenceState state;
+
+    bool scheduled;
+    uint32_t schedule_mark;
+    uint32_t schedule_delay;
 
     uint8_t data[];
 };
@@ -341,12 +349,20 @@ void digital_sequence_transmit(DigitalSequence* sequence) {
             }
 
             if(sequence->state == DigitalSequenceStateIdle) {
-                const bool is_buffer_filled = sequence->timer_buf.write_pos >=
-                                              (DIGITAL_SEQUENCE_RING_BUFFER_SIZE -
-                                               DIGITAL_SEQUENCE_RING_BUFFER_MIN_FREE_SIZE);
+                /* A scheduled transmission starts as soon as enough data is buffered,
+                 * so that it can begin on time. */
+                const uint32_t fill_size = sequence->scheduled ?
+                                               DIGITAL_SEQUENCE_SCHEDULED_FILL_SIZE :
+                                               DIGITAL_SEQUENCE_RING_BUFFER_SIZE -
+                                                   DIGITAL_SEQUENCE_RING_BUFFER_MIN_FREE_SIZE;
+                const bool is_buffer_filled = sequence->timer_buf.write_pos >= fill_size;
                 const bool is_end_of_data = (signal_next == NULL) && is_last_value;
 
                 if(is_buffer_filled || is_end_of_data) {
+                    if(sequence->scheduled) {
+                        while(DWT->CYCCNT - sequence->schedule_mark < sequence->schedule_delay) {
+                        }
+                    }
                     digital_sequence_start_dma(sequence);
                     digital_sequence_start_timer();
                     sequence->state = DigitalSequenceStateActive;
@@ -373,6 +389,15 @@ void digital_sequence_transmit(DigitalSequence* sequence) {
     FURI_CRITICAL_EXIT();
 
     sequence->state = DigitalSequenceStateIdle;
+    sequence->scheduled = false;
+}
+
+void digital_sequence_schedule(DigitalSequence* sequence, uint32_t mark, uint32_t delay) {
+    furi_check(sequence);
+
+    sequence->scheduled = true;
+    sequence->schedule_mark = mark;
+    sequence->schedule_delay = delay;
 }
 
 void digital_sequence_clear(DigitalSequence* sequence) {

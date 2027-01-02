@@ -31,6 +31,9 @@ bool iso15693_parser_run(Iso15693Parser* instance);
 
 size_t iso15693_parser_get_data_size_bytes(Iso15693Parser* instance);
 
+/** Copy the received frame without consuming it. buff_size must be at least the frame size. */
+void iso15693_parser_peek_data(Iso15693Parser* instance, uint8_t* buff, size_t buff_size);
+
 void iso15693_parser_get_data(
     Iso15693Parser* instance,
     uint8_t* buff,
