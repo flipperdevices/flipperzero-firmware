@@ -298,7 +298,9 @@ void digital_sequence_transmit(DigitalSequence* sequence) {
     digital_sequence_init_gpio_buffer(sequence, signal_current);
 
     int32_t remainder_ticks = 0;
-    uint32_t reload_value_carry = 0;
+    /* Timer ticks to add to the next period: a period carried over from the previous signal and
+     * the rounding correction. May be negative, the periods are long enough to absorb it. */
+    int32_t reload_value_carry = 0;
     uint32_t next_signal_index = 1;
 
     for(;;) {
@@ -310,6 +312,7 @@ void digital_sequence_transmit(DigitalSequence* sequence) {
         for(uint32_t i = 0; i < signal_current->size; i++) {
             const bool is_last_value = (i == signal_current->size - 1);
             const uint32_t reload_value = signal_current->data[i] + reload_value_carry;
+            bool is_carried_over = false;
 
             reload_value_carry = 0;
 
@@ -322,21 +325,22 @@ void digital_sequence_transmit(DigitalSequence* sequence) {
 
                     /* If the adjacent levels are equal, carry the current period duration over to the next signal. */
                     if(end_level == signal_next->start_level) {
-                        reload_value_carry = reload_value;
+                        /* reload_value is one less than the period length */
+                        reload_value_carry = reload_value + 1;
+                        is_carried_over = true;
                     }
                 } else {
                     /** Special case: during the last period of the last signal, hold the output level indefinitely.
                      * @see digital_signal.h
                      *
-                     * Setting reload_value_carry to a non-zero value will prevent the respective period from being
-                     * added to the DMA ring buffer. */
-                    reload_value_carry = 1;
+                     * The respective period is not added to the DMA ring buffer. */
+                    is_carried_over = true;
                 }
             }
 
-            /* A non-zero reload_value_carry means that the level was the same on the both sides of the signal boundary
-             * and the two respective periods were combined to one. */
-            if(reload_value_carry == 0) {
+            /* If the level was the same on the both sides of the signal boundary,
+             * the two respective periods are combined to one. */
+            if(!is_carried_over) {
                 digital_sequence_enqueue_period(sequence, reload_value);
             }
 
@@ -362,6 +366,9 @@ void digital_sequence_transmit(DigitalSequence* sequence) {
         if(remainder_ticks >= DIGITAL_SIGNAL_T_TIM_DIV2) {
             remainder_ticks -= DIGITAL_SIGNAL_T_TIM;
             reload_value_carry += 1;
+        } else if(remainder_ticks < -DIGITAL_SIGNAL_T_TIM_DIV2) {
+            remainder_ticks += DIGITAL_SIGNAL_T_TIM;
+            reload_value_carry -= 1;
         }
 
         signal_current = signal_next;
