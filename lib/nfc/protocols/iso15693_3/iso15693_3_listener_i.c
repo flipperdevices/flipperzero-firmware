@@ -65,20 +65,32 @@ static Iso15693_3Error iso15693_3_listener_inventory_handler(
             const uint8_t afi = *data++;
             // When AFI flag is set, ignore non-matching requests
             if(afi != 0) {
-                if(afi != instance->data->system_info.afi) break;
+                if(afi != instance->data->system_info.afi) {
+                    error = Iso15693_3ErrorIgnore;
+                    break;
+                }
             }
         }
 
         const uint8_t mask_len = *data++;
-        const size_t data_size_required = data_size_min + mask_len;
+        // Mask length is given in bits, the mask value is padded to whole bytes
+        const size_t data_size_required = data_size_min + (mask_len + 7) / 8;
 
         if(data_size != data_size_required) {
             error = Iso15693_3ErrorFormat;
             break;
         }
 
-        if(mask_len != 0) {
-            // TODO FL-3633: Take mask_len and mask_value into account (if present)
+        // Only answer if the least significant bits of the UID match the mask
+        bool mask_match = mask_len <= ISO15693_3_UID_SIZE * 8;
+        for(size_t i = 0; mask_match && i < mask_len; i++) {
+            // The UID is stored most significant byte first
+            const uint8_t uid_byte = instance->data->uid[ISO15693_3_UID_SIZE - 1 - i / 8];
+            mask_match = ((data[i / 8] ^ uid_byte) & (1U << (i % 8))) == 0;
+        }
+        if(!mask_match) {
+            error = Iso15693_3ErrorIgnore;
+            break;
         }
 
         error = iso15693_3_listener_extension_handler(instance, ISO15693_3_CMD_INVENTORY);
@@ -791,7 +803,7 @@ Iso15693_3Error
                 break;
             } else if(instance->state == Iso15693_3ListenerStateQuiet) {
                 // If the card is quiet, ignore non-addressed commands
-                if(session_state->addressed) {
+                if(!session_state->addressed) {
                     error = Iso15693_3ErrorIgnore;
                     break;
                 }
