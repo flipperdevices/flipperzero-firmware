@@ -11,6 +11,7 @@ extern "C" {
 #endif
 
 #define ISO15693_3_POLLER_MAX_BUFFER_SIZE (64U)
+#define ISO15693_3_POLLER_READ_ATTEMPTS   (8U)
 
 typedef enum {
     Iso15693_3PollerStateIdle,

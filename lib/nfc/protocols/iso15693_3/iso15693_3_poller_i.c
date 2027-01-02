@@ -94,7 +94,10 @@ Iso15693_3Error iso15693_3_poller_activate(Iso15693_3Poller* instance, Iso15693_
 
         // Get system info: Optional command
         Iso15693_3SystemInfo* system_info = &data->system_info;
-        ret = iso15693_3_poller_get_system_info(instance, system_info);
+        for(uint32_t attempt = 0; attempt < ISO15693_3_POLLER_READ_ATTEMPTS; ++attempt) {
+            ret = iso15693_3_poller_get_system_info(instance, system_info);
+            if(ret == Iso15693_3ErrorNone || ret == Iso15693_3ErrorNotSupported) break;
+        }
         if(ret != Iso15693_3ErrorNone) {
             ret = iso15693_3_poller_filter_error(ret);
             break;
@@ -227,8 +230,17 @@ Iso15693_3Error iso15693_3_poller_read_blocks(
     Iso15693_3Error ret = Iso15693_3ErrorNone;
 
     for(uint32_t i = 0; i < block_count; ++i) {
-        ret = iso15693_3_poller_read_block(instance, &data[block_size * i], i, block_size);
-        if(ret != Iso15693_3ErrorNone) break;
+        for(uint32_t attempt = 0; attempt < ISO15693_3_POLLER_READ_ATTEMPTS; ++attempt) {
+            ret = iso15693_3_poller_read_block(instance, &data[block_size * i], i, block_size);
+            if(ret == Iso15693_3ErrorNone) break;
+        }
+        if(ret != Iso15693_3ErrorNone) {
+            // Earlier blocks were read, so the command is supported and the tag has been lost.
+            // A timeout here would be treated as "not supported" by the caller, which would then
+            // keep a partial dump padded with zeros as if it were complete.
+            if(i > 0) ret = Iso15693_3ErrorFormat;
+            break;
+        }
     }
 
     return ret;
@@ -265,12 +277,18 @@ Iso15693_3Error iso15693_3_poller_get_blocks_security(
         // Block count byte must be 1 less than the desired count
         bit_buffer_append_byte(instance->tx_buffer, block_count_per_query - 1);
 
-        ret = iso15693_3_poller_send_frame(
-            instance, instance->tx_buffer, instance->rx_buffer, ISO15693_3_FDT_POLL_FC);
-        if(ret != Iso15693_3ErrorNone) break;
+        for(uint32_t attempt = 0; attempt < ISO15693_3_POLLER_READ_ATTEMPTS; ++attempt) {
+            // send_frame() appends the CRC to this buffer, remove it before sending again
+            if(attempt > 0) iso13239_crc_trim(instance->tx_buffer);
+            bit_buffer_reset(instance->rx_buffer);
+            ret = iso15693_3_poller_send_frame(
+                instance, instance->tx_buffer, instance->rx_buffer, ISO15693_3_FDT_POLL_FC);
+            if(ret != Iso15693_3ErrorNone) continue;
 
-        ret = iso15693_3_get_block_security_response_parse(
-            &data[start_block_num], block_count_per_query, instance->rx_buffer);
+            ret = iso15693_3_get_block_security_response_parse(
+                &data[start_block_num], block_count_per_query, instance->rx_buffer);
+            if(ret == Iso15693_3ErrorNone) break;
+        }
         if(ret != Iso15693_3ErrorNone) break;
     }
 

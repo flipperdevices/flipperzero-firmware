@@ -76,6 +76,8 @@ static NfcCommand iso15693_3_poller_run(NfcGenericEvent event, void* context) {
                 instance->iso15693_3_event_data.error = error;
                 command = instance->callback(instance->general_event, instance->context);
             } else {
+                // Activate again on the next attempt instead of reporting incomplete data as ready
+                instance->state = Iso15693_3PollerStateIdle;
                 instance->iso15693_3_event.type = Iso15693_3PollerEventTypeError;
                 instance->iso15693_3_event_data.error = error;
                 command = instance->callback(instance->general_event, instance->context);
